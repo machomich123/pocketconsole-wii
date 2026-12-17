@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -16,13 +16,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def load_report(path):
  data=json.loads(path.read_text(encoding="utf-8-sig"))
  if data.get("schema")!=1:raise ValueError("Unsupported report schema")
+ data=data.get("report",data)
  run=data.get("current") or data.get("previous") or data
  if not isinstance(run.get("device"),dict):raise ValueError("Missing device")
  return run
 def replay(args):
  run=load_report(args.report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"21"})
+ cfg.update({"nonet":"","v":"22"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""
@@ -30,6 +31,8 @@ def replay(args):
  if args.lowcache:cfg["lowcache"]=""
  if args.lowmem:cfg["lowmem"]=""
  if args.lazyshader:cfg["lazyshader"]=""
+ if args.pacedgpu:cfg["pacedgpu"]=""
+ if args.no_pacedgpu:cfg.pop("pacedgpu",None)
  if args.native_swizzle:
   # An A/B control on the host, not a claim that iPhone supports this feature.
   dev=dict(dev);gpu=dict(dev.get("gpu") or {});gpu["features"]=sorted(set(gpu.get("features",[]))|{"texture-component-swizzle"});dev["gpu"]=gpu
@@ -39,6 +42,7 @@ def replay(args):
  threading.Thread(target=server.serve_forever,daemon=True).start()
  url=f"http://127.0.0.1:{server.server_port}/wiiu/?"+urllib.parse.urlencode(cfg)
  errors=[]
+ samples=[]
  try:
   with sync_playwright() as p:
    b=p.chromium.launch(executable_path=str(args.chrome) if args.chrome else None,headless=True,args=["--enable-unsafe-webgpu","--disable-background-timer-throttling","--disable-renderer-backgrounding"])
@@ -49,12 +53,19 @@ def replay(args):
     ctx.add_init_script("window.__pcReplayProfile="+json.dumps(gpu)+";")
     ctx.add_init_script("Object.defineProperty(Navigator.prototype,'hardwareConcurrency',{get:()=>"+str(max(1,min(64,int(dev.get("cores",4)))))+"});")
     page=ctx.new_page()
+    # Stream tiny samples to disk outside the renderer so a tab crash cannot erase them.
+    def capture(source,sample):
+     samples.append(sample)
+     with (args.out/"samples.jsonl").open("a",encoding="utf8") as f:f.write(json.dumps(sample)+"\n")
+    (args.out/"samples.jsonl").write_text("",encoding="utf8")
+    page.expose_binding("pcReplayCapture",capture)
     page.on("pageerror",lambda e:errors.append(str(e)))
     page.on("crash",lambda:errors.append("Browser tab crashed"))
     page.goto(url,wait_until="domcontentloaded",timeout=30000)
     page.wait_for_function("window.pcRunReport && window.cemuLogLines",timeout=30000)
     page.locator("#wuaFileInput").set_input_files(str(args.game.resolve()))
     page.wait_for_function('!document.querySelector("#pcPlay").disabled',timeout=30000)
+    page.evaluate("""() => {setInterval(()=>{const r=window.pcRunReport?.()?.current;if(r)window.pcReplayCapture({ms:Math.round(performance.now()),started:r.started,stats:window.cemuStats,peaks:r.peaks,emergency:r.emergency,gpuActivity:r.gpuActivity,firstFault:r.firstFault}).catch(()=>{});},500)}""")
     page.locator("#pcPlay").click()
     page.wait_for_function("window.cemuStats?.draws>0",timeout=120000)
     print("First game draw",page.evaluate("window.cemuStats"),flush=True)
@@ -66,11 +77,27 @@ def replay(args):
     draw=next((e["ms"] for e in run.get("events",[]) if e.get("data")=="First game draw submitted"),None)
     offset=draw if draw is not None else (events[0]["ms"] if events else 0)
     start=time.monotonic()
+    first_actual=page.evaluate("window.cemuStats?.frames||0")
+    first_target=next((e.get("data",{}).get("frames",0) for e in run.get("events",[]) if e.get("type")=="stats" and e.get("ms",0)>=offset),0)
+    input_results=[]
+    down_at={}
     for e in events[:2000]:
      due=(e["ms"]-offset)/1000
      if due>args.seconds:break
-     page.wait_for_timeout(max(0,int((due-(time.monotonic()-start))*1000)))
      d=e["data"];key=d["key"]
+     if args.frame_replay and d.get("down") and first_target and d.get("frame"):
+      # Phone frame snapshots are sampled, not exact input frames. Anchor down events
+      # to relative frame progress, but preserve original press durations.
+      goal=first_actual+max(0,int(d["frame"])-first_target)
+      try:page.wait_for_function("(n)=>window.cemuStats?.frames>=n",arg=goal,timeout=20000)
+      except Exception:print("Frame checkpoint timeout",goal,flush=True)
+     elif args.frame_replay and not d.get("down") and key in down_at:
+      t,recorded=down_at[key]
+      page.wait_for_timeout(max(0,int(e["ms"]-recorded-(time.monotonic()-t)*1000)))
+     else:page.wait_for_timeout(max(0,int((due-(time.monotonic()-start))*1000)))
+     if d.get("down"):down_at[key]=(time.monotonic(),e["ms"])
+     else:down_at.pop(key,None)
+     input_results.append({"targetMs":e["ms"],"targetFrame":d.get("frame"),"actual":page.evaluate("window.cemuStats"),"key":key,"down":d.get("down")})
      if d.get("down"):
       button=page.locator('[data-pad="'+key+'"]')
       button.scroll_into_view_if_needed()
@@ -83,9 +110,10 @@ def replay(args):
      cdp.send("Input.dispatchTouchEvent",{"type":typ,"touchPoints":list(held.values())})
     if held:cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
     # Observe the original post-input window, including the reported loading failure.
-    recorded_end=max((int(e.get("ms",0)) for e in run.get("events",[])),default=0)
+    recorded_end=max([0]+[int(e.get("ms",0)) for e in run.get("events",[])]+[int(e.get("ms",0)) for e in run.get("emergency",{}).values() if isinstance(e,dict)])
     remaining=max(6,min(90,(recorded_end-offset)/1000-(time.monotonic()-start)+5))
     page.wait_for_timeout(int(remaining*1000))
+    (args.out/"input-replay.json").write_text(json.dumps(input_results,indent=2),encoding="utf8")
     if args.guided:
      def snap(label):
       page.screenshot(path=str(args.out/(label+".png")))
@@ -106,6 +134,7 @@ def replay(args):
 
     page.screenshot(path=str(args.out/"replay.png"))
     actual=page.evaluate("window.pcRunReport()")
+    (args.out/"envelope-comparison.json").write_text(json.dumps(compare_envelope(run,actual.get("current") or {},samples),indent=2),encoding="utf8")
     (args.out/"report.json").write_text(json.dumps(actual,indent=2),encoding="utf8")
     (args.out/"errors.json").write_text(json.dumps(errors,indent=2),encoding="utf8")
     target=dev.get("gpuDevice",{}).get("limits",{})
@@ -125,7 +154,19 @@ def replay(args):
     raise
    finally:b.close()
  finally:server.shutdown();server.server_close()
+def compare_envelope(target,actual,samples):
+ # Compare observed resource envelopes, not process RSS or a guessed iOS memory cap.
+ end=max([0]+[v.get("ms",0) for v in target.get("emergency",{}).values() if isinstance(v,dict)])
+ goal=target.get("emergency",{}).get("gpuActivity",{}).get("data",target.get("gpuActivity",{}))
+ observed=[s.get("gpuActivity") or {} for s in samples]+[actual.get("gpuActivity") or {}]
+ metrics={}
+ for name in ("pipelinesCreated","texturesCreated","textureBytesEstimated","buffersCreated","bufferBytesCreated","viewsCreated","submits"):
+  if name in goal:
+   peak=max([v.get(name,0) or 0 for v in observed]);g=goal[name]
+   metrics[name]={"phone_last":g,"pc_peak":peak,"reached":peak>=g}
+ crossing=next((s for s in samples if metrics and all((s.get("gpuActivity") or {}).get(k,0)>=v["phone_last"] for k,v in metrics.items())),None)
+ return {"phone_last_checkpoint_ms":end,"phone_state":target.get("state"),"metrics":metrics,"all_counts_reached_in_one_sample":crossing is not None,"first_crossing":crossing,"phone_peaks":target.get("peaks"),"pc_peaks":actual.get("peaks"),"pc_first_fault":actual.get("firstFault"),"sample_count":len(samples),"scope":"Resource-count envelope only; not physical iOS memory or equivalent driver execution."}
 if __name__=="__main__":
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24)
+ p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true")
  replay(p.parse_args())

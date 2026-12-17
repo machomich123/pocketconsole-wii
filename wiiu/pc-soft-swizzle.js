@@ -93,6 +93,26 @@ function pcInstallSwizzle(device){
  const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
  let deferred=0,compiled=0,compiling=0;
  const lazy=!!Module["pcLazyShader"];
+ const paced=!!Module["pcPacedGpu"];
+ let windowAt=paced?performance.now():0,windowCount=0,paceTail=Promise.resolve(),paceCount=0;
+ function pace(){
+  if(!paced)return Promise.resolve();
+  const job=paceTail.then(async()=>{
+   const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
+   if(windowCount>=6){
+    const n=++paceCount,start=performance.now();
+    if(n<=3||n%10===0)log("pace begin "+n+" compiled="+compiled);
+    // Wait only for work already submitted, then yield. Never discard commands or lower device limits.
+    let timer;
+    try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise(r=>timer=setTimeout(r,250))]);}finally{clearTimeout(timer);}
+    await new Promise(r=>setTimeout(r,Math.max(8,50-(performance.now()-windowAt))));
+    windowAt=performance.now();windowCount=0;
+    if(n<=3||n%10===0)log("pace end "+n+" ms="+Math.round(performance.now()-start));
+   }
+   windowCount++;
+  });
+  paceTail=job.catch(()=>{});return job;
+ }
  const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
  const canDefer=desc=>lazy&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
  function compile(desc){
@@ -105,8 +125,9 @@ function pcInstallSwizzle(device){
  }
  wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,desc),desc);});
  wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
-  if(canDefer(desc)){deferred++;return Promise.resolve(remember({},desc,true));}
-  return orig.call(this,desc).then(p=>remember(p,desc));
+  const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
+   return orig.call(this,desc).then(p=>remember(p,desc));};
+  return paced?pace().then(make):Promise.resolve(make());
  });
  function shaderVariant(mod,map,key){
   const info=modules.get(mod);if(!info)return mod;

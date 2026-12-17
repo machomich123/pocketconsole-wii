@@ -1,0 +1,11 @@
+import fs from "node:fs";import vm from "node:vm";import assert from "node:assert/strict";
+const src=fs.readFileSync(new URL("../../pc-soft-swizzle.js",import.meta.url),"utf8");
+let native=0,fences=0,logs=[],now=0;
+const d={queue:{onSubmittedWorkDone(){fences++;return Promise.resolve()}},createShaderModule(x){return{x}},createRenderPipeline(x){native++;return{x}},createRenderPipelineAsync(x){return Promise.resolve(this.createRenderPipeline(x))}};
+const context=vm.createContext({Module:{pcPacedGpu:true,print:s=>logs.push(s)},performance:{now:()=>now},setTimeout:(fn,ms)=>setTimeout(()=>{now+=ms;fn()},0),clearTimeout,console});
+vm.runInContext(src,context);context.pcInstallSwizzle(d);
+const desc={layout:"auto",vertex:{module:d.createShaderModule({code:"fn main(){}"})}};
+await Promise.all(Array.from({length:13},()=>d.createRenderPipelineAsync(desc)));
+assert.equal(native,13);assert.equal(fences,2);
+assert.ok(logs.some(s=>s.includes("pace begin 1")));assert.ok(logs.some(s=>s.includes("pace end 2")));
+console.log("PASS 13 pipeline requests complete in three paced batches, no dropped requests");
