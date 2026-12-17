@@ -1,0 +1,19 @@
+﻿name: iOS Safari simulator probe
+on:
+  push:
+    branches: [gpu-lab-ios-sim]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Discover simulator and run Safari
+        run: python3 wiiu/source/tools/ios_sim_probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-sim-results
+          path: ios-sim-results.jsonl
