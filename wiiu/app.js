@@ -647,7 +647,14 @@ async function syncWakeLock() {
 }
 document.addEventListener("visibilitychange", syncWakeLock);
 
+const pcGpuErrors=new Set();
 function handleOutput(line) {
+  if(/\[PCGPU\]|\[WebGPU\].*error/i.test(line)){
+    if(pcGpuErrors.has(line)||pcGpuErrors.size>=20)return;
+    pcGpuErrors.add(line);
+    window.pcGpuLog?.(line);
+    if(/\[PCGPU\]/.test(line))return;
+  }
   if((!window.pcFirstDraw||/fatal|error|abort|device lost/i.test(line))&&/\[Cemu\]|\[CemuLog\]|\[DBG\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
   if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
@@ -1071,6 +1078,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcStage: window.pcRecord,
     pcCheckpoint: window.pcCheckpoint,
     pcWorkerDiag: window.pcWorkerDiag,
+    pcGpuTrace: query.has("gputrace"),
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
@@ -1095,7 +1103,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       m.ENV.CEMU_WEB_VSYNC = String(+settings.vsync || 0);
       m.ENV.CEMU_WEB_UPSIDE_DOWN = settings.upsideDown ? "1" : "0";
       m.ENV.CEMU_WEB_DRAWDONE_SYNC = (settings.drawdoneSync || query.has("drawdonesync")) ? "1" : "0";
-      m.ENV.CEMU_WEB_ASYNC_COMPILE = settings.asyncCompile ? "1" : "0";
+      m.ENV.CEMU_WEB_ASYNC_COMPILE = settings.asyncCompile && !query.has("gpucompat") ? "1" : "0";
       m.ENV.CEMU_WEB_GAMMA = `${settings.overrideGamma ? 1 : 0},${+settings.targetGamma || 2.2},${settings.displaySrgb ? 0 : (+settings.displayGamma || 2.2)}`;
       m.ENV.CEMU_WEB_SCALE_FILTER = `${+settings.upscaleFilter || 0},${+settings.downscaleFilter || 0}`;
       m.ENV.CEMU_WEB_TIMER_SHIFT = String(+settings.timerShift ?? 3);
@@ -1109,7 +1117,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       if (query.has("psovr")) m.ENV.CEMU_WEB_PSOVR = query.get("psovr");
       if (query.has("drawdonesync")) m.ENV.CEMU_WEB_DRAWDONE_SYNC = "1";
       if (query.has("fbkexact")) m.ENV.CEMU_WEB_FBK_EXACT = "1";
-      if (query.has("nodirectbc")) m.ENV.CEMU_WEB_NO_DIRECT_BC = "1";
+      if (query.has("nodirectbc")||query.has("gpucompat")) m.ENV.CEMU_WEB_NO_DIRECT_BC = "1";
       if (query.has("dumpshaders")) m.ENV.CEMU_WEB_DUMP_FAILED_SHADERS = "1";
       if (query.has("hlestats")) m.ENV.CEMU_WEB_HLESTATS = "1";
       if (query.has("prof")) m.ENV.CEMU_WEB_PROF = "1";
