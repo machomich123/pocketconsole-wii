@@ -90,9 +90,24 @@ function pcInstallSwizzle(device){
  const shaderCreate=device.createShaderModule.bind(device);
  wrap(device,"createShaderModule",function(orig,[desc]){const mod=orig.call(this,desc);modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map()});return mod;});
  const pipelineCreate=device.createRenderPipeline.bind(device);
- const remember=(p,desc)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]),variants:new Map()});return p;};
+ const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
+ let deferred=0,compiled=0,compiling=0;
+ const lazy=!!Module["pcLazyShader"];
+ const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
+ const canDefer=desc=>lazy&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
+ function compile(desc){
+  const id=++compiling;
+  // These milestones bracket the real native compiler, including when a worker is terminated inside it.
+  if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
+  const p=pipelineCreate(desc);compiled++;
+  if(id<=5||id%10===0)log("compile end "+id+" deferred="+deferred+" compiled="+compiled);
+  return p;
+ }
  wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,desc),desc);});
- wrap(device,"createRenderPipelineAsync",function(orig,[desc]){return orig.call(this,desc).then(p=>remember(p,desc));});
+ wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
+  if(canDefer(desc)){deferred++;return Promise.resolve(remember({},desc,true));}
+  return orig.call(this,desc).then(p=>remember(p,desc));
+ });
  function shaderVariant(mod,map,key){
   const info=modules.get(mod);if(!info)return mod;
   key=[...map].filter(([k])=>info.keys.has(k)).sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
@@ -108,7 +123,7 @@ function pcInstallSwizzle(device){
  function tagPass(pass){
   let current=null,active=null,dirty=true;
   const bound=new Map(),setPipeline=pass.setPipeline.bind(pass);
-  wrap(pass,"setPipeline",function(orig,[p]){current=p;active=p;dirty=true;return orig.call(this,p);});
+  wrap(pass,"setPipeline",function(orig,[p]){current=p;dirty=true;if(pipelines.get(p)?.defer)return;active=p;return orig.call(this,p);});
   wrap(pass,"setBindGroup",function(orig,args){bound.set(args[0],args[1]);dirty=true;return orig.apply(this,args);});
   function before(){
    if(!dirty||!current)return;dirty=false;
@@ -116,15 +131,18 @@ function pcInstallSwizzle(device){
    const mapping=new Map();
    for(const [g,bg] of bound)for(const [b,sw] of groups.get(bg)||[]){const k=g+":"+b;if(meta.keys.has(k))mapping.set(k,sw);}
    let desired=current;
-   if(mapping.size){
+   if(mapping.size||meta.defer){
     const key=[...mapping].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
     if(meta.variants.has(key))desired=meta.variants.get(key);
     else{
      const d=meta.desc,vs=shaderVariant(d.vertex.module,mapping,key),fs=d.fragment?shaderVariant(d.fragment.module,mapping,key):null;
-     if(vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module)){
-      desired=pipelineCreate({...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined});
-      variants++;
-      if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
+     const changed=vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module);
+     if(changed||meta.defer){
+      const actual={...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined};
+      desired=lazy?compile(actual):pipelineCreate(actual);
+      if(changed){variants++;
+       if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
+      }
      }
      if(meta.variants.size>=16)meta.variants.delete(meta.variants.keys().next().value);
      meta.variants.set(key,desired);
