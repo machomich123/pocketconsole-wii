@@ -656,7 +656,7 @@ function handleOutput(line) {
 
   if(line.includes("[WebGPU] mem:"))window.pcMemorySample?.(line);
 
-  if(/^\[PCGPU\] software swizzle (compile|pace|native) /.test(line)){window.pcRunEvent?.("stage","GPU: "+line);return;}
+  if(/^\[PCGPU\] (?:software swizzle (compile|pace|native)|attachment shorthand) /.test(line)){window.pcRunEvent?.("stage","GPU: "+line);return;}
   if(/\[PCGPU\]|\[WebGPU\].*error/i.test(line)){
     if(pcGpuErrors.has(line)|| (pcGpuErrors.size>=20&&!/device lost|out of memory|fatal/i.test(line)))return;
     pcGpuErrors.add(line);
@@ -1123,6 +1123,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcPacedGpu: query.has("pacedgpu"),
     pcLeanShaders: query.has("leanshaders"),
     pcShaderTrace: query.has("shadertrace"),
+    pcAttachmentFix: query.has("attachmentfix"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,

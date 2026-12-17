@@ -1,5 +1,5 @@
-import "./pc-run-report.js?v=23";
-import {progressFor} from "./pc-progress.js?v=23";
+import "./pc-run-report.js?v=24";
+import {progressFor} from "./pc-progress.js?v=24";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -33,6 +33,9 @@ function flushCore(){
 function batchCore(line){if(!endpoint)return;coreBatch.push(sanitize(line).slice(0,150));if(coreBatch.length>60)coreBatch.shift();if(!coreTimer&&!coreSending)coreTimer=setTimeout(flushCore,500);}
 let statAt=0,statSent=0,statInFlight=false;
 const liveStats=document.querySelector("#pcGameLive");
+const diagBody=document.querySelector("#pcDiagBody"),diagToggle=document.querySelector("#pcDiagToggle");
+function showDetails(open){diagBody.hidden=!open;diagToggle.setAttribute("aria-expanded",String(open));diagToggle.textContent=open?"Hide details":"Details";}
+diagToggle.onclick=()=>showDetails(diagBody.hidden);
 let memSamples=[];
 try{memSamples=JSON.parse(localStorage.getItem("pc.wiiu.memory.v17")||"[]").slice(-20);}catch{}
 window.pcMemorySample=line=>{
@@ -48,6 +51,7 @@ window.pcLiveStats=(stats)=>{
  window.pcRunStats?.(stats);
  statAt=performance.now();
  const msg="FPS "+stats.fps+" | frames "+stats.frames+" | draws "+stats.draws+" | guest "+stats.mhz.toFixed(1)+" MHz | heap "+stats.heap+" MB";
+ document.querySelector("#pcMiniFps").textContent=stats.fps+" FPS";
  liveStats.textContent=msg+(stats.draws===0?" | no game draws yet":"");liveStats.dataset.stale="false";
  if(endpoint&&!statInFlight&&statAt-statSent>=5000){statInFlight=true;statSent=statAt;const item={session:session+"-live",seq:Math.floor(statAt),stage:"Live: "+msg};const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),5000);fetch(endpoint,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(item),cache:"no-store",credentials:"omit",signal:ctrl.signal}).catch(()=>{}).finally(()=>{clearTimeout(timer);statInFlight=false;});}
 };
@@ -60,14 +64,14 @@ function updateProgress(message){
  const v=progressFor(message,window.pcCompactMemory?2048:2368);
  const error=/^(Launch failed|Runtime abort|Memory allocation failed|Startup failed|Rejected:|Error:|Demo failed)/i.test(message);
  if(v!==null&&v>=progress){if(v>progress||/^Play pressed/.test(message)){stageAt=performance.now();document.querySelector("#pcProgressAge").textContent="";}progress=v;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
- if(error){failed=true;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
+ if(error){showDetails(true);failed=true;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
  const box=document.querySelector("#pcBootProgress");box.dataset.failed=String(failed);
  document.querySelector("#pcProgressTitle").textContent=failed?"Startup failed":progress===100?"Game drawing (visibility unverified)":"Starting "+gameName+" (estimated)";
  document.querySelector("#pcPercent").textContent=progress+"%";document.querySelector("#pcProgressBar").value=progress;
 }
 setInterval(()=>{if(!started||failed||progress===100)return;const secs=Math.floor((performance.now()-stageAt)/1000);document.querySelector("#pcProgressAge").textContent=secs>=10?"No new startup milestone for "+secs+" s":"";},1000);
 window.pcRecord=(message)=>{
- if(/^Play pressed$/.test(message))window.pcRunStart?.();
+ if(/^Play pressed$/.test(message)){document.body.classList.add("pc-playing");window.pcRunStart?.();}
  if(/^(Launch failed|Runtime abort|Memory allocation failed|Startup failed|Rejected:|Error:|Demo failed)/i.test(message))window.pcRunFail?.(message);
  else if(!/^Core:.*(?:frames\/s|fiber|jit funcs|frame pace)/i.test(message))window.pcRunEvent?.("stage",message,/^(Before memory|Memory grown|First game|Calling game|Shared memory)/.test(message));
 
@@ -91,9 +95,9 @@ document.querySelector("#pcCopyAll").onclick=async()=>{
  const combined=JSON.stringify({format:"PocketConsole all logs",schema:1,report,
   memory:memSamples.slice(),gpu:{current:gpuLines.slice(),previous:previousGpu.slice()},
   boot:{current:trace.slice(),previous:previous.slice()}});
- out.hidden=false;out.textContent=combined;
- try{await navigator.clipboard.writeText(combined);status.textContent="All logs copied. Paste into ChatGPT.";}
- catch{status.textContent="Clipboard unavailable; copy the selected logs below.";const r=document.createRange();r.selectNodeContents(out);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);}
+ out.textContent=combined;
+ try{await navigator.clipboard.writeText(combined);status.textContent="All logs copied. Paste into ChatGPT.";const b=document.querySelector("#pcCopyAll");b.textContent="Copied!";setTimeout(()=>b.textContent="Copy all logs",1800);}
+ catch{showDetails(true);out.hidden=false;status.textContent="Clipboard unavailable; copy the selected logs below.";const r=document.createRange();r.selectNodeContents(out);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);}
 };
 window.pcWorkerDiag=endpoint?{endpoint,session}:null;
 window.pcCheckpoint=async(message)=>{const p=window.pcRecord(message);if(endpoint)await p;};
@@ -126,8 +130,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ("+(window.pcCompactMemory?"2.00":"2.31")+" GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=23';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=23');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=24';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=24');
  window.pcRecord('Game library loaded');
 }
 boot().catch(e=>{window.pcRecord('Startup failed: '+e.message);show('Startup failed: '+e.message,true);});

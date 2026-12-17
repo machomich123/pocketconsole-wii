@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -23,7 +23,7 @@ def load_report(path):
 def replay(args):
  run=load_report(args.report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"23"})
+ cfg.update({"nonet":"","v":"24"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""
@@ -35,6 +35,7 @@ def replay(args):
  if args.no_pacedgpu:cfg.pop("pacedgpu",None)
  if args.lean:cfg["leanshaders"]=""
  if args.shadertrace:cfg["shadertrace"]=""
+ if args.attachmentfix:cfg["attachmentfix"]=""
  # Preserve observed foreground/background transitions in output; Chromium is not iOS lifecycle emulation.
  visibility=[e for e in run.get("events",[]) if e.get("type")=="visibility"]
  if args.native_swizzle:
@@ -167,16 +168,19 @@ def replay(args):
 def compare_envelope(target,actual,samples):
  # Compare observed resource envelopes, not process RSS or a guessed iOS memory cap.
  end=max([0]+[v.get("ms",0) for v in target.get("emergency",{}).values() if isinstance(v,dict)])
- goal=target.get("emergency",{}).get("gpuActivity",{}).get("data",target.get("gpuActivity",{}))
- observed=[s.get("gpuActivity") or {} for s in samples]+[actual.get("gpuActivity") or {}]
+ goal=target.get("emergency",{}).get("gpuBurst",target.get("emergency",{}).get("gpuActivity",{})).get("data",target.get("gpuActivity",{}))
+ def snapshots(s):
+  e=s.get("emergency") or {}
+  return [s.get("gpuActivity") or {}, (e.get("gpuBurst") or {}).get("data") or {}]
+ observed=[v for s in samples for v in snapshots(s)]+snapshots(actual)
  metrics={}
  for name in ("pipelinesCreated","texturesCreated","textureBytesEstimated","buffersCreated","bufferBytesCreated","viewsCreated","submits"):
   if name in goal:
    peak=max([v.get(name,0) or 0 for v in observed]);g=goal[name]
    metrics[name]={"phone_last":g,"pc_peak":peak,"reached":peak>=g}
- crossing=next((s for s in samples if metrics and all((s.get("gpuActivity") or {}).get(k,0)>=v["phone_last"] for k,v in metrics.items())),None)
+ crossing=next((s for s in samples if metrics and any(all(snap.get(k,0)>=v["phone_last"] for k,v in metrics.items()) for snap in snapshots(s))),None)
  return {"phone_last_checkpoint_ms":end,"phone_state":target.get("state"),"metrics":metrics,"all_counts_reached_in_one_sample":crossing is not None,"first_crossing":crossing,"phone_peaks":target.get("peaks"),"pc_peaks":actual.get("peaks"),"pc_first_fault":actual.get("firstFault"),"sample_count":len(samples),"scope":"Resource-count envelope only; not physical iOS memory or equivalent driver execution."}
 if __name__=="__main__":
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true");p.add_argument("--lean",action="store_true");p.add_argument("--shadertrace",action="store_true")
+ p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true");p.add_argument("--lean",action="store_true");p.add_argument("--shadertrace",action="store_true");p.add_argument("--attachmentfix",action="store_true")
  replay(p.parse_args())

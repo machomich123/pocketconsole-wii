@@ -7,3 +7,21 @@ body{grid-template-rows:auto auto auto auto minmax(0,1fr) auto auto}.pc-diag{dis
 #pcGameLive{font:11px system-ui;color:#c5d6e5;font-variant-numeric:tabular-nums}#pcGameLive[data-stale="true"]{color:#ffcd8e}
 
 #pcCopyAll{margin-left:0;min-height:36px;background:#bce89a;color:#142014;font-weight:700;border:1px solid #829f69;border-radius:7px;padding:6px 12px}
+
+/* V24: no backing-canvas size changes; give the existing game canvas room. */
+.pc-diag{display:block;padding:3px 8px}
+.pc-diag-top{display:flex;align-items:center;gap:8px;min-height:32px}
+.pc-diag-top button{margin:0;min-height:30px!important;padding:4px 9px!important}
+#pcMiniFps{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+#pcDiagBody{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-height:35dvh;overflow:auto}
+@media(max-width:700px){
+ body.pc-playing .pc-bar strong,body.pc-playing .pc-bar a,body.pc-playing #pcChoose,body.pc-playing #pcDemo,body.pc-playing #pcPlay{display:none}
+ body.pc-playing .pc-bar{padding:3px 8px;justify-content:flex-end}
+ body.pc-playing .pc-bar button{min-height:30px;padding:3px 8px}
+ body.pc-playing .menubar,body.pc-playing .statusbar{display:none}
+ body.pc-playing{grid-template-rows:auto auto auto minmax(0,1fr) auto}
+ body.pc-playing .pc-compat{padding:4px 8px;font-size:11px}
+ body.pc-playing #gameView{grid-row:4}
+ body.pc-playing #pcPad button{min-height:40px}
+}
+@media(orientation:landscape) and (max-height:520px){body.pc-playing #pcPad button{min-height:25px}}

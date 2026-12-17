@@ -1,0 +1,12 @@
+import fs from "node:fs";import vm from "node:vm";import assert from "node:assert/strict";
+const ctx=vm.createContext({performance:{now:()=>0},setTimeout});
+vm.runInContext(fs.readFileSync(new URL("../../pc-texture-gate.js",import.meta.url),"utf8"),ctx);
+let clock=0,waits=[],calls=[],logs=[];
+const create=(d,p)=>{calls.push([d,p]);return p+1000;};
+const g=ctx.pcTextureGate(create,null,true,()=>clock,async ms=>{waits.push(ms);clock+=ms},s=>logs.push(s));
+assert.equal(g.isAsync,true);
+for(let i=0;i<2732;i++)assert.equal(await g(1,i),i+1000);
+assert.equal(calls.length,2732);assert.equal(waits.length,170);assert.equal(clock,6800);
+assert.equal(ctx.pcTextureGate(create,null,false),create);
+assert.ok(logs.some(x=>x.startsWith("end 170 ")));
+console.log("PASS: 2732 textures ordered, none dropped; 170 yields, 6.8s synthetic burst instead of <1s");
