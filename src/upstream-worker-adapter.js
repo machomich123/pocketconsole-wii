@@ -800,7 +800,8 @@ export class UpstreamWorkerAdapter {
   // used only for the ports the host gives to streamed guests
   // (enableRemotePad): local input keeps the presentation-loop path, its
   // generations and latency telemetry unchanged.
-  attachDirectPad({ buffer, offset, layout }) {
+  attachDirectPad({ buffer, offset, layout, paWiimote }) {
+    if (paWiimote) window.dispatchEvent(new CustomEvent("pc-wiimote-block", {detail:{buffer, ...paWiimote}}));
     try {
       this.directPad = new DirectPad(buffer, offset >>> 0, layout >>> 0);
     } catch (error) {

@@ -1,5 +1,6 @@
+import { mountRemoteUI } from "./pc-wiimote.js?v=3";
 import { AudioController } from "./audio.js";
-import { EmulatorHost } from "./core-host.js";
+import { EmulatorHost } from "./core-host.js?v=3";
 import { startMainThreadProfiler } from "./main-profiler.js";
 import { createCausalTelemetry, deepMerge } from "./causal-telemetry.js";
 import { formatRefreshHistogram } from "./wgpu-game-pacer.js";
@@ -260,6 +261,7 @@ wireFileMounting();
 wireTransport();
 wireKeyboard();
 wireTouchControls();
+mountRemoteUI();
 wireGamepadPolling();
 // Match the core's ports to this page's devices before the first input.
 syncPorts();
@@ -840,6 +842,7 @@ async function mountFile(file) {
 }
 
 function syncGameInfo(game) {
+  if(game.platform) window.dispatchEvent(new CustomEvent("pc-controller-platform",{detail:game.platform}));
   elements.gameTitle.textContent = game.name;
   elements.gameSize.textContent = game.size ? formatBytes(game.size) : "No file";
   const coreDetail = [game.gameId, game.platform, game.region].filter(Boolean).join(" / ");

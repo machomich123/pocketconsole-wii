@@ -1,0 +1,460 @@
+// Game library: titles imported into the origin private file system (OPFS) and titles served over
+// HTTP (dev server /rom). Supports both extracted folders (code/ content/ meta/) and .wua archives.
+import { openWuaFromFile, openWuaFromUrl } from "./wua.js";
+
+async function opfsRoot() {
+  return navigator.storage.getDirectory();
+}
+
+async function getDir(parent, name, create = true) {
+  return parent.getDirectoryHandle(name, { create });
+}
+
+async function opfsReadFile(dirHandle, relPath) {
+  try {
+    const parts = relPath.split("/");
+    let d = dirHandle;
+    for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
+    const f = await (await d.getFileHandle(parts[parts.length - 1])).getFile();
+    return await f.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+function expandWuaEntries(archive, info) {
+  if (!archive) return [];
+  return archive.listTitles().map((t) => ({
+    folder: `${info.folder}/${t.subPath}`,
+    archiveName: info.folder,
+    format: "wua",
+    subPath: t.subPath,
+    wuaTitleId: t.titleId,
+    wuaVersion: t.version,
+    wuaKind: t.kind,
+    source: info.source,
+    launchPath: info.launchPath,
+    gameUrl: info.gameUrl,
+    fileSize: info.fileSize,
+    read: (rel) => archive.readFile(`${t.subPath}/${rel}`),
+    remove: info.remove,
+  }));
+}
+
+async function listOpfsTitles() {
+  const out = [];
+  const wuaTasks = [];
+  let games;
+  try {
+    games = await getDir(await opfsRoot(), "games", false);
+  } catch {
+    return out;
+  }
+  for await (const [groupName, group] of games.entries()) {
+    if (group.kind === "file" && /\.wua$/i.test(groupName)) {
+      wuaTasks.push(
+        (async () => {
+          const file = await group.getFile();
+          const archive = await openWuaFromFile(file);
+          return expandWuaEntries(archive, {
+            folder: groupName,
+            source: "opfs",
+            launchPath: `/opfs/games/${groupName}`,
+            gameUrl: null,
+            fileSize: file.size,
+            remove: async () => {
+              await games.removeEntry(groupName);
+            },
+          });
+        })()
+      );
+      continue;
+    }
+    if (group.kind !== "directory") continue;
+    for await (const [titleName, title] of group.entries()) {
+      if (title.kind === "file" && /\.wua$/i.test(titleName)) {
+        wuaTasks.push(
+          (async () => {
+            const file = await title.getFile();
+            const archive = await openWuaFromFile(file);
+            return expandWuaEntries(archive, {
+              folder: titleName,
+              source: "opfs",
+              launchPath: `/opfs/games/${groupName}/${titleName}`,
+              gameUrl: null,
+              fileSize: file.size,
+              remove: async () => {
+                try {
+                  await group.removeEntry(titleName);
+                } catch {}
+                for await (const _ of group.keys()) return;
+                try {
+                  await games.removeEntry(groupName, { recursive: true });
+                } catch {}
+              },
+            });
+          })()
+        );
+      } else if (title.kind === "directory") {
+        out.push({
+          folder: titleName,
+          format: "dir",
+          source: "opfs",
+          launchPath: `/opfs/games/${groupName}/${titleName}`,
+          gameUrl: null,
+          read: (rel) => opfsReadFile(title, rel),
+          remove: async () => {
+            await group.removeEntry(titleName, { recursive: true });
+            // drop the group folder once it is empty
+            for await (const _ of group.keys()) return;
+            await games.removeEntry(groupName, { recursive: true });
+          },
+        });
+      }
+    }
+  }
+  const wuaLists = await Promise.all(wuaTasks);
+  for (const list of wuaLists) out.push(...list);
+  return out;
+}
+
+export async function httpListing(baseUrl) {
+  try {
+    const r = await fetch(baseUrl + "/?list");
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j.files && j.files.length ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
+
+async function listHttpTitles(baseUrl) {
+  const j = await httpListing(baseUrl);
+  if (!j) return [];
+  const folders = new Set();
+  const wuaFiles = [];
+  for (const f of j.files) {
+    if (/\.wua$/i.test(f.path)) {
+      wuaFiles.push(f);
+      continue;
+    }
+    const m =
+      f.path.match(/^([^/]+)\/meta\/meta\.xml$/i) ||
+      f.path.match(/^((?:[^/]+\/)?mlc01\/sys\/title\/00050010\/10040[012]00)\/meta\/meta\.xml$/i);
+    if (m) folders.add(m[1]);
+  }
+  const dirEntries = [...folders].map((folder) => ({
+    folder,
+    format: "dir",
+    source: "http",
+    launchPath: `/game/${folder}`,
+    gameUrl: baseUrl,
+    read: async (rel) => {
+      try {
+        const r = await fetch(`${baseUrl}/${encPath(folder + "/" + rel)}`);
+        return r.ok ? await r.arrayBuffer() : null;
+      } catch {
+        return null;
+      }
+    },
+    remove: null,
+  }));
+
+  const wuaLists = await Promise.all(
+    wuaFiles.map(async (f) => {
+      try {
+        const archive = await openWuaFromUrl(`${baseUrl}/${encPath(f.path)}`, f.size);
+        return expandWuaEntries(archive, {
+          folder: f.path.split("/").pop(),
+          source: "http",
+          launchPath: `/game/${f.path}`,
+          gameUrl: baseUrl,
+          fileSize: f.size,
+          remove: null,
+        });
+      } catch {
+        return [];
+      }
+    })
+  );
+  for (const list of wuaLists) dirEntries.push(...list);
+  return dirEntries;
+}
+
+// ---------- metadata ----------
+
+function parseXml(buf, hexVersion = false) {
+  if (!buf) return null;
+  const doc = new DOMParser().parseFromString(new TextDecoder().decode(buf), "application/xml");
+  const get = (tag) => (doc.getElementsByTagName(tag)[0]?.textContent || "").trim();
+  return {
+    titleId: get("title_id").toLowerCase(),
+    version: parseInt(get("title_version"), hexVersion ? 16 : 10) || 0, // app.xml stores it as hexBinary
+    name: (get("longname_en") || get("shortname_en") || "").replace(/\s*\n\s*/g, " "),
+    region: parseInt(get("region"), 16) || 0,
+    productCode: get("product_code"),
+    companyCode: get("company_code"),
+    publisher: get("publisher_en"),
+  };
+}
+
+export function regionName(r) {
+  const names = [];
+  if (r & 1) names.push("JPN");
+  if (r & 2) names.push("USA");
+  if (r & 4) names.push("EUR");
+  if (names.length === 3 || r === 0xffffffff) return "Toàn cầu";
+  return names.join("/") || "—";
+}
+
+// meta/iconTex.tga: uncompressed 24/32 bpp, usually 128x128 with bottom-left origin
+function decodeTga(buf) {
+  if (!buf || buf.byteLength < 18) return null;
+  const b = new Uint8Array(buf);
+  const idLen = b[0], type = b[2];
+  const w = b[12] | (b[13] << 8), h = b[14] | (b[15] << 8), bpp = b[16], desc = b[17];
+  if (type !== 2 || (bpp !== 32 && bpp !== 24) || !w || !h) return null;
+  const px = bpp / 8, start = 18 + idLen;
+  if (b.length < start + w * h * px) return null;
+  const topDown = (desc & 0x20) !== 0;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    const srcRow = topDown ? y : h - 1 - y;
+    for (let x = 0; x < w; x++) {
+      const s = start + (srcRow * w + x) * px, d = (y * w + x) * 4;
+      img.data[d] = b[s + 2];
+      img.data[d + 1] = b[s + 1];
+      img.data[d + 2] = b[s];
+      img.data[d + 3] = px === 4 ? b[s + 3] : 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL();
+}
+
+// Groups base game + update + DLC by the low half of the title id.
+// meta.xml of updates/DLC carries the base title id; code/app.xml (or WUA title folder name) has the real one.
+export async function buildLibrary({ httpBase = "/rom", includeHttp = true } = {}) {
+  const entries = await listOpfsTitles();
+  if (includeHttp) entries.push(...(await listHttpTitles(httpBase)));
+  const metas = await Promise.all(
+    entries.map(async (e) => {
+      const [meta, app] = await Promise.all([
+        e.read("meta/meta.xml").then(parseXml),
+        e.read("code/app.xml").then((b) => parseXml(b, true)),
+      ]);
+      const realId = (app && app.titleId.length === 16 ? app.titleId : null) || e.wuaTitleId || null;
+      let kind = realId ? realId.slice(0, 8) : null;
+      if (!kind) {
+        if (/\[update\]/i.test(e.folder)) kind = "0005000e";
+        else if (/\[dlc\]/i.test(e.folder) || (!app && meta)) kind = "0005000c";
+      }
+      if (meta) {
+        if (!meta.titleId && realId) meta.titleId = realId;
+        if (app && app.version) meta.version = app.version;
+        else if (e.wuaVersion) meta.version = e.wuaVersion;
+      }
+      return { e, meta, kind };
+    })
+  );
+
+  const bases = [];
+  const updates = [];
+  const dlcs = [];
+  for (const item of metas) {
+    const { e, meta, kind } = item;
+    if (!meta || meta.titleId.length !== 16) continue;
+    const high = kind || meta.titleId.slice(0, 8);
+    const low = meta.titleId.slice(8);
+    const rec = { e, meta, high, low };
+    if (high === "0005000e") updates.push(rec);
+    else if (high === "0005000c") dlcs.push(rec);
+    else bases.push(rec);
+  }
+
+  const pickPartner = (pool, base) => {
+    // Prefer update/DLC bundled in the exact same .wua file first
+    const sameArchive = pool
+      .filter((p) => p.e.launchPath === base.e.launchPath && p.low === base.low)
+      .sort((a, b) => b.meta.version - a.meta.version);
+    if (sameArchive.length) return sameArchive[0];
+    // Otherwise pair with highest-version update/DLC from the same source (OPFS or HTTP)
+    const sameSource = pool
+      .filter((p) => p.e.source === base.e.source && p.low === base.low)
+      .sort((a, b) => b.meta.version - a.meta.version);
+    return sameSource[0] || null;
+  };
+
+  const usedKeys = new Set();
+  const list = bases.map((b, idx) => {
+    const baseKey = `${b.e.source}:${b.low}`;
+    const key = usedKeys.has(baseKey) ? `${baseKey}:${b.e.format || "dir"}:${idx}` : baseKey;
+    usedKeys.add(key);
+    return {
+      key,
+      source: b.e.source,
+      format: b.e.format || "dir",
+      base: { e: b.e, meta: b.meta },
+      update: pickPartner(updates, b),
+      dlc: pickPartner(dlcs, b),
+    };
+  });
+
+  await Promise.all(list.map(async (g) => (g.icon = decodeTga(await g.base.e.read("meta/iconTex.tga")))));
+  for (const g of list) {
+    g.titleId = g.base.meta.titleId;
+    g.metaName = g.base.meta.name;
+    g.version = g.update ? g.update.meta.version : g.base.meta.version;
+  }
+  return list;
+}
+
+// ---------- import into OPFS ----------
+
+async function fileExistsWithSize(dir, name, size) {
+  try {
+    const f = await (await dir.getFileHandle(name)).getFile();
+    return f.size === size;
+  } catch {
+    return false;
+  }
+}
+
+async function streamToWritable(readable, writable, onBytes) {
+  const reader = readable.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      await writable.write(value);
+      if (onBytes) onBytes(value.byteLength);
+    }
+    await writable.close();
+  } catch (err) {
+    try {
+      await writable.abort();
+    } catch {}
+    throw err;
+  }
+}
+
+export async function collectPicked(dirHandle, prefix = "", out = []) {
+  for await (const [name, h] of dirHandle.entries()) {
+    if (h.kind === "directory") await collectPicked(h, prefix + name + "/", out);
+    else {
+      const f = await h.getFile();
+      out.push({ path: prefix + name, size: f.size, open: async () => f.stream() });
+    }
+  }
+  return out;
+}
+
+// copies files into /games/<groupName>/, skipping files already there with the same size
+export async function importFiles(groupName, files, onProgress) {
+  const group = await getDir(await getDir(await opfsRoot(), "games"), groupName);
+  const total = files.reduce((a, f) => a + f.size, 0);
+  let done = 0;
+  const t0 = performance.now();
+  let lastTick = 0;
+  const report = (path, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastTick < 80) return;
+    lastTick = now;
+    const sec = Math.max(0.001, (now - t0) / 1000);
+    onProgress(done, total, done / 1e6 / sec, path);
+  };
+  for (const f of files) {
+    const parts = f.path.split("/");
+    let dir = group;
+    for (const p of parts.slice(0, -1)) dir = await getDir(dir, p);
+    const name = parts[parts.length - 1];
+    if (!(await fileExistsWithSize(dir, name, f.size))) {
+      const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await streamToWritable(await f.open(), w, (n) => {
+        done += n;
+        report(f.path);
+      });
+    } else {
+      done += f.size;
+    }
+    report(f.path, true);
+  }
+  return total;
+}
+
+// Validates and streams one or more .wua archive files into OPFS /games/wua/<name>.
+export async function importWuaFiles(fileList, onProgress) {
+  const files = [...fileList];
+  const valid = [];
+  const errors = [];
+
+  for (const file of files) {
+    if (!/\.wua$/i.test(file.name)) {
+      errors.push({ name: file.name, reason: "ext" });
+      continue;
+    }
+    const archive = await openWuaFromFile(file);
+    if (!archive) {
+      errors.push({ name: file.name, reason: "invalid" });
+      continue;
+    }
+    const titles = archive.listTitles();
+    if (!titles.length) {
+      errors.push({ name: file.name, reason: "empty" });
+      continue;
+    }
+    valid.push({ file, titles });
+  }
+
+  if (!valid.length) {
+    return { imported: [], skipped: [], errors, totalBytes: 0 };
+  }
+
+  const wuaDir = await getDir(await getDir(await opfsRoot(), "games"), "wua");
+  const total = valid.reduce((a, x) => a + x.file.size, 0);
+  let done = 0;
+  const t0 = performance.now();
+  let lastTick = 0;
+  const report = (name, force = false) => {
+    const now = performance.now();
+    if (!force && now - lastTick < 80) return;
+    lastTick = now;
+    const sec = Math.max(0.001, (now - t0) / 1000);
+    onProgress?.(done, total, done / 1e6 / sec, name);
+  };
+
+  const imported = [];
+  const skipped = [];
+  for (const { file, titles } of valid) {
+    if (await fileExistsWithSize(wuaDir, file.name, file.size)) {
+      done += file.size;
+      skipped.push(file.name);
+      report(file.name, true);
+      continue;
+    }
+    let writable;
+    try {
+      const fh = await wuaDir.getFileHandle(file.name, { create: true });
+      writable = await fh.createWritable();
+      await streamToWritable(file.stream(), writable, (n) => {
+        done += n;
+        report(file.name);
+      });
+      imported.push({ name: file.name, size: file.size, titleCount: titles.length });
+      report(file.name, true);
+    } catch (err) {
+      try {
+        await wuaDir.removeEntry(file.name);
+      } catch {}
+      errors.push({ name: file.name, reason: String(err?.message || err) });
+    }
+  }
+  return { imported, skipped, errors, totalBytes: done };
+}

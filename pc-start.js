@@ -18,7 +18,7 @@ async function start(){
  }
  sessionStorage.removeItem('pc-coi-reload');
  show('Shared memory OK | WebGPU: '+(navigator.gpu?'available':'unavailable')+' | Choose Open disc. Experimental, not yet iPhone validated.');
- await import('./src/bootstrap.js?v=2');
+ await import('./src/bootstrap.js?v=3');
  msg.hidden=true;
 }
 start().catch(e=>show('Startup failed: '+e.message));

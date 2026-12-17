@@ -33,5 +33,5 @@ if (request) {
       })
       .catch(() => {});
   }
-  await import("./app.js?v=2");
+  await import("./app.js?v=3");
 }
