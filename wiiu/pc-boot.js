@@ -1,4 +1,11 @@
-﻿const status=document.querySelector('#pcCompat');
+const status=document.querySelector("#pcCompat");
+const q=new URLSearchParams(location.search);
+const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+const requested=Number(q.get("pool"));window.pcPoolSize=q.has("pool")&&[2,4,6,8,12,16].includes(requested)?requested:mobile?4:undefined;
+const key="pc.wiiu.boottrace.v4";let previous=[];try{previous=JSON.parse(localStorage.getItem(key)||"[]")}catch{}
+const trace=[];let activeAttempt=false;window.pcRecord=(message)=>{if(/^(Import requested|Play pressed|Initializing Cemu runtime)/.test(message))activeAttempt=true;trace.push(new Date().toISOString().slice(11,23)+" "+message);if(trace.length>40)trace.shift();if(activeAttempt)try{localStorage.setItem(key,JSON.stringify(trace))}catch{};document.querySelector("#pcLastStage").textContent=message;};
+const diag=document.querySelector("#pcDiag");diag.addEventListener("click",()=>{const out=document.querySelector("#pcTrace");out.hidden=!out.hidden;out.textContent="Previous attempt:\n"+(previous.join("\n")||"None")+"\n\nCurrent attempt:\n"+trace.join("\n");});
+window.pcRecord("Page opened; initial workers: "+(window.pcPoolSize||"desktop default"));
 const show=(message,bad=false)=>{status.textContent=message;status.classList.toggle('bad',bad);status.hidden=false};
 window.addEventListener('error',e=>show('Error: '+(e.message||'resource load failed'),true));
 window.addEventListener('unhandledrejection',e=>show('Error: '+String(e.reason?.message||e.reason),true));
@@ -17,7 +24,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core (2.31 GiB initial shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web.js';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=1');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=4';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=4');
+ window.pcRecord('Game library loaded');
 }
 boot().catch(e=>show('Startup failed: '+e.message,true));

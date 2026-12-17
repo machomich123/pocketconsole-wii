@@ -497,6 +497,7 @@ function importWua() {
 }
 
 async function handleWuaImport(fileList) {
+  window.pcRecord?.("Import requested");
   if (running || importingWua || !fileList || !fileList.length) return;
   const files = [...fileList];
   importingWua = true;
@@ -516,9 +517,13 @@ async function handleWuaImport(fileList) {
       } catch {}
     }
     setProgress(0, 0, t("import.validatingWua"));
-    const res = await importWuaFiles(files, (done, all, mbps, name) =>
-      setProgress(done, all, t("import.progress", { done: (done / 1e9).toFixed(2), total: (all / 1e9).toFixed(2), mbps: mbps.toFixed(0), path: name }))
-    );
+    window.pcRecord?.("Validating and copying WUA to local storage");
+    let lastProgress=-1;
+    const res = await importWuaFiles(files, (done, all, mbps, name) => {
+      setProgress(done, all, t("import.progress", { done: (done / 1e9).toFixed(2), total: (all / 1e9).toFixed(2), mbps: mbps.toFixed(0), path: name }));
+      const pct=all?Math.floor(done/all*10)*10:0; if(pct!==lastProgress){lastProgress=pct;window.pcRecord?.("Local import "+pct+"%");}
+    });
+    window.pcRecord?.("Local import finished");
     setProgress(0, 0, "");
     if (res.imported.length || res.skipped.length) {
       const names = [...res.imported.map((x) => x.name), ...res.skipped].join(", ");
@@ -604,6 +609,7 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", syncWakeLock);
 
 function handleOutput(line) {
+  if(!window.pcFirstFrame&&/\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
   if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
     s.push(Math.round(performance.now() / 1000) + " " + line);
@@ -616,6 +622,7 @@ function handleOutput(line) {
     Object.assign(perf, { fps: +m[1], frames: +m[2], drawsPerSec: draws - perf.draws, draws, mhz: +m[4] });
     window.cemuStats = { fps: perf.fps, frames: perf.frames, draws: perf.draws, mhz: perf.mhz };
     updatePerf();
+    if(perf.frames>0&&!window.pcFirstFrame){window.pcFirstFrame=true;window.pcRecord?.("First emulated frame");}
     return;
   }
   m = line.match(/jit funcs: (\d+) in (\d+) modules \((\d+) KB, (\d+) failed\)/);
@@ -961,6 +968,7 @@ async function launchGame(g) {
 }
 
 async function startEmulator(path, gameUrl, info = {}) {
+  window.pcRecord?.("Play pressed");
   if (running) return;
   const gp = info.gameProfile || null;
   if (gp?.startWithPadView) settings.onlyGamepad = true;
@@ -1009,7 +1017,11 @@ async function startEmulator(path, gameUrl, info = {}) {
     : activeSlots.map((s) => s.type || "none").join(",");
   const logFlagsBig = getLogFlagsBigInt();
 
+  window.pcRecord?.("Initializing Cemu runtime");
   module = await CemuModule({
+    pcPoolSize: window.pcPoolSize,
+    pcStage: window.pcRecord,
+    onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + p, location.href).href,
     print: handleOutput,
     printErr: handleOutput,
@@ -1055,6 +1067,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       if (query.has("logflags")) m.ENV.CEMU_LOG_FLAGS = query.get("logflags");
     }],
   });
+  window.pcRecord?.("Runtime initialized");
   window.cemu = module;
   window.cemuSetPsOverride = (spec) => {
     const bytes = new TextEncoder().encode(spec + "\0");
@@ -1070,7 +1083,9 @@ async function startEmulator(path, gameUrl, info = {}) {
     netBridge.attach(module);
     window.__cemuNetBridge = netBridge;
   }
+  window.pcRecord?.("Calling game entry point");
   module.callMain([path]);
+  window.pcRecord?.("Game entry dispatched");
 }
 
 function stopEmulator() {
