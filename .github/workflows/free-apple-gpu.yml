@@ -1,4 +1,4 @@
-﻿name: Free Apple GPU regression lab
+﻿name: Apple worker pressure regression
 on:
   push:
     branches: [gpu-lab-free-ci]
@@ -8,7 +8,11 @@ permissions:
 jobs:
   lab:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, viewless, tinycache]
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned WebKit
@@ -16,10 +20,10 @@ jobs:
           python3 -m venv /tmp/pc-probe
           /tmp/pc-probe/bin/pip install playwright==1.66.0
           /tmp/pc-probe/bin/playwright install webkit
-      - name: Apple GPU regression lab
-        run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_gpu_lab.py
+      - name: Worker pressure test
+        run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_pressure_lab.py --mode ${{ matrix.mode }} --rounds 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: apple-lab-results
-          path: apple-lab-results.json
+          name: pressure-${{ matrix.mode }}
+          path: pressure-*.json*
