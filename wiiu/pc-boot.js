@@ -1,4 +1,4 @@
-import {progressFor} from "./pc-progress.js?v=11";
+import {progressFor} from "./pc-progress.js?v=12";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -43,6 +43,7 @@ window.pcRecord=(message)=>{
  if(activeAttempt)try{localStorage.setItem(key,JSON.stringify(trace))}catch{}
  updateProgress(message);
  document.querySelector("#pcLastStage").textContent=message;
+ if(/^Before memory grow|^Memory grown to|^Preparing .*workers|^Core:.*(?:frames\/s|fiber|jit funcs)/i.test(message))return Promise.resolve();
  return send(message);
 };
 window.pcWorkerDiag=endpoint?{endpoint,session}:null;
@@ -53,6 +54,11 @@ window.pcCompactMemory=q.has("compact");
 window.pcStagedMemory=q.has("stagedmem");
 window.pcFixedMemory=q.has("fixedmem")||window.pcStagedMemory||window.pcCompactMemory;
 window.pcRecord("Page opened; initial workers: "+(window.pcPoolSize||"desktop default"));
+if(endpoint&&previous.length){
+ const tail=previous.slice(-5).join(" | ").slice(-430);
+ void send("Recovered previous local trace: "+tail);
+}
+
 const show=(message,bad=false)=>{status.textContent=message;status.classList.toggle('bad',bad);status.hidden=false};
 window.addEventListener("error",e=>{window.pcRecord("Error: "+(e.message||"resource load failed"));show("Error: "+(e.message||"resource load failed"),true);});
 window.addEventListener('unhandledrejection',e=>{window.pcRecord('Rejected: '+String(e.reason?.message||e.reason));show('Error: '+String(e.reason?.message||e.reason),true);});
@@ -71,8 +77,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ("+(window.pcCompactMemory?"2.00":"2.31")+" GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=11';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=11');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=12';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=12');
  window.pcRecord('Game library loaded');
 }
 boot().catch(e=>{window.pcRecord('Startup failed: '+e.message);show('Startup failed: '+e.message,true);});
