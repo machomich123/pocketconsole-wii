@@ -3,15 +3,42 @@ const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
 const requested=Number(q.get("pool"));window.pcPoolSize=q.has("pool")&&[2,4,6,8,12,16].includes(requested)?requested:mobile?2:undefined;
 const key="pc.wiiu.boottrace.v4";let previous=[];try{previous=JSON.parse(localStorage.getItem(key)||"[]")}catch{}
-const trace=[];let activeAttempt=false;window.pcRecord=(message)=>{if(/^(Import requested|Play pressed|Initializing Cemu runtime)/.test(message))activeAttempt=true;trace.push(new Date().toISOString().slice(11,23)+" "+message);if(trace.length>40)trace.shift();if(activeAttempt)try{localStorage.setItem(key,JSON.stringify(trace))}catch{};document.querySelector("#pcLastStage").textContent=message;};
+const trace=[];let activeAttempt=false;
+const durl=new URLSearchParams(location.hash.slice(1)).get("diag");
+let endpoint=null;
+try{const u=new URL(durl);if(u.protocol==="https:"&&u.hostname.endsWith(".app.lhr.life")&&/^\/log\/[A-Za-z0-9_-]{32}$/.test(u.pathname)&&!u.search&&!u.hash)endpoint=u.href;}catch{}
+const session=Array.from(crypto.getRandomValues(new Uint8Array(8)),v=>v.toString(16).padStart(2,"0")).join("");
+let seq=0,queue=Promise.resolve(),lastAck=0;
+const live=document.querySelector("#pcRemoteDiag");
+if(endpoint)live.textContent="Remote diagnostic: connecting…";
+function sanitize(s){return String(s).replace(/https?:\/\/[^\s]+/gi,"[url]").replace(/(?:\/opfs\/|\/game\/)[^\s]+/g,"[local path]").slice(0,500);}
+function send(stage){
+ if(!endpoint)return Promise.resolve();
+ const item={session,seq:++seq,stage:sanitize(stage)};
+ queue=queue.catch(()=>{}).then(async()=>{
+  const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort(),5000);
+  try{const r=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify(item),cache:"no-store",credentials:"omit",signal:ctrl.signal,keepalive:true});
+   if(!r.ok)throw Error("HTTP "+r.status);lastAck=item.seq;live.textContent="Remote diagnostic: received #"+lastAck;
+  }catch(e){live.textContent="Remote diagnostic offline; local log saved";}finally{clearTimeout(t);}
+ });return queue;
+}
+window.pcRecord=(message)=>{
+ if(/^(Import requested|Play pressed|Initializing Cemu runtime)/.test(message))activeAttempt=true;
+ trace.push(new Date().toISOString().slice(11,23)+" "+sanitize(message));if(trace.length>100)trace.shift();
+ if(activeAttempt)try{localStorage.setItem(key,JSON.stringify(trace))}catch{}
+ document.querySelector("#pcLastStage").textContent=message;
+ return send(message);
+};
+window.pcCheckpoint=async(message)=>{const p=window.pcRecord(message);if(endpoint)await p;};
 const diag=document.querySelector("#pcDiag");diag.addEventListener("click",()=>{const out=document.querySelector("#pcTrace");out.hidden=!out.hidden;out.textContent="Previous attempt:\n"+(previous.join("\n")||"None")+"\n\nCurrent attempt:\n"+trace.join("\n");});
+document.querySelector("#pcCopyDiag").addEventListener("click",async()=>{const out=document.querySelector("#pcTrace");out.hidden=false;out.textContent="Previous attempt:\n"+previous.join("\n")+"\n\nCurrent attempt:\n"+trace.join("\n");try{await navigator.clipboard.writeText(out.textContent);}catch{const sel=getSelection(),r=document.createRange();r.selectNodeContents(out);sel.removeAllRanges();sel.addRange(r);}});
 window.pcCompactMemory=q.has("compact");
 window.pcStagedMemory=q.has("stagedmem");
 window.pcFixedMemory=q.has("fixedmem")||window.pcStagedMemory||window.pcCompactMemory;
 window.pcRecord("Page opened; initial workers: "+(window.pcPoolSize||"desktop default"));
 const show=(message,bad=false)=>{status.textContent=message;status.classList.toggle('bad',bad);status.hidden=false};
-window.addEventListener('error',e=>show('Error: '+(e.message||'resource load failed'),true));
-window.addEventListener('unhandledrejection',e=>show('Error: '+String(e.reason?.message||e.reason),true));
+window.addEventListener("error",e=>{window.pcRecord("Error: "+(e.message||"resource load failed"));show("Error: "+(e.message||"resource load failed"),true);});
+window.addEventListener('unhandledrejection',e=>{window.pcRecord('Rejected: '+String(e.reason?.message||e.reason));show('Error: '+String(e.reason?.message||e.reason),true);});
 async function boot(){
  if(!crossOriginIsolated){
   show('Preparing shared memory...');
@@ -27,8 +54,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ("+(window.pcCompactMemory?"2.00":"2.31")+" GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=9';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=9');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=10';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=10');
  window.pcRecord('Game library loaded');
 }
-boot().catch(e=>show('Startup failed: '+e.message,true));
+boot().catch(e=>{window.pcRecord('Startup failed: '+e.message);show('Startup failed: '+e.message,true);});

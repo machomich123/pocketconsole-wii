@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="./pc-mobile.css?v=4">
 </head>
-<body><div class="pc-bar"><strong>PocketConsole · Wii U beta</strong><a href="../?video=wgpu&aot=1&v=3">Wii</a><button id="pcChoose" type="button">Choose .wua game</button><button id="pcDemo" type="button">Test controller (66 kB)</button><button id="pcPlay" type="button" disabled>Play</button><button id="pcPadToggle" type="button" hidden>Hide controls</button><button id="pcStop" type="button" hidden>Stop</button></div><p id="pcCompat" class="pc-compat">Checking browser...</p><div class="pc-diag"><span id="pcLastStage">Starting</span><button id="pcDiag" type="button">Crash log</button><a href="./memory-test.html">Memory test</a><pre id="pcTrace" hidden></pre></div>
+<body><div class="pc-bar"><strong>PocketConsole · Wii U beta</strong><a href="../?video=wgpu&aot=1&v=3">Wii</a><button id="pcChoose" type="button">Choose .wua game</button><button id="pcDemo" type="button">Test controller (66 kB)</button><button id="pcPlay" type="button" disabled>Play</button><button id="pcPadToggle" type="button" hidden>Hide controls</button><button id="pcStop" type="button" hidden>Stop</button></div><p id="pcCompat" class="pc-compat">Checking browser...</p><div class="pc-diag"><span id="pcLastStage">Starting</span><button id="pcDiag" type="button">Crash log</button><a href="./memory-test.html">Memory test</a><button id="pcCopyDiag" type="button">Copy crash log</button><span id="pcRemoteDiag"></span><pre id="pcTrace" hidden></pre></div>
 <header class="menubar">
   <div class="app-logo" aria-hidden="true"></div>
   <!-- File -->
@@ -678,6 +678,6 @@
 <input type="file" id="gfxFolderInput" webkitdirectory multiple hidden>
 <input type="file" id="saveZipInput" accept=".zip" hidden>
 
-<script type="module" src="./pc-boot.js?v=9"></script>
+<script type="module" src="./pc-boot.js?v=10"></script>
 </body>
 </html>

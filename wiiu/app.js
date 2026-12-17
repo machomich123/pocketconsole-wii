@@ -1057,13 +1057,14 @@ async function startEmulator(path, gameUrl, info = {}) {
     : activeSlots.map((s) => s.type || "none").join(",");
   const logFlagsBig = getLogFlagsBigInt();
 
-  window.pcRecord?.("Initializing Cemu runtime");
+  await window.pcCheckpoint?.("Initializing Cemu runtime");
   module = await CemuModule({
     pcPoolSize: window.pcPoolSize,
     pcCompactMemory: window.pcCompactMemory,
     pcFixedMemory: window.pcFixedMemory,
     pcStagedMemory: window.pcStagedMemory,
     pcStage: window.pcRecord,
+    pcCheckpoint: window.pcCheckpoint,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
@@ -1126,7 +1127,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     netBridge.attach(module);
     window.__cemuNetBridge = netBridge;
   }
-  window.pcRecord?.("Calling game entry point");
+  await window.pcCheckpoint?.("Calling game entry point");
   module.callMain([path]);
   window.pcRecord?.("Game entry dispatched");
 }
