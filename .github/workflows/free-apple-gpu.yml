@@ -1,0 +1,24 @@
+﻿name: Free Apple GPU capability probe
+on:
+  push:
+    branches: [gpu-lab-free-ci]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native Metal capability
+        run: |
+          sw_vers
+          system_profiler SPDisplaysDataType
+          swift -e 'import Metal; print("METAL_DEVICE=\(MTLCreateSystemDefaultDevice()?.name ?? "NONE")")'
+      - name: Install WebKit test runner
+        run: |
+          python3 -m venv /tmp/pc-probe
+          /tmp/pc-probe/bin/pip install playwright
+          /tmp/pc-probe/bin/playwright install webkit
+      - name: WebKit WebGPU probe
+        run: /tmp/pc-probe/bin/python wiiu/source/tools/free_apple_gpu_probe.py
