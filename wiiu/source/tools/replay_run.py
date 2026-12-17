@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -22,12 +22,13 @@ def load_report(path):
 def replay(args):
  run=load_report(args.report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"19"})
+ cfg.update({"nonet":"","v":"20"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""
  if args.softswizzle:cfg["softswizzle"]=""
  if args.lowcache:cfg["lowcache"]=""
+ if args.lowmem:cfg["lowmem"]=""
  if args.native_swizzle:
   # An A/B control on the host, not a claim that iPhone supports this feature.
   dev=dict(dev);gpu=dict(dev.get("gpu") or {});gpu["features"]=sorted(set(gpu.get("features",[]))|{"texture-component-swizzle"});dev["gpu"]=gpu
@@ -125,5 +126,5 @@ def replay(args):
  finally:server.shutdown();server.server_close()
 if __name__=="__main__":
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--race-wait",type=int,default=24)
+ p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--race-wait",type=int,default=24)
  replay(p.parse_args())

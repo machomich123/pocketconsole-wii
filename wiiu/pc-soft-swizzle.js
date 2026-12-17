@@ -53,14 +53,24 @@ function pcInstallSwizzle(device){
  const log=msg=>Module["print"]?.("[PCGPU] software swizzle "+msg);
  function wrap(obj,name,fn){const orig=obj[name];if(typeof orig!=="function")return;Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){return fn.call(this,orig,args)}});}
  function tagTexture(tex){
+  const cache=new Map();
   wrap(tex,"createView",function(orig,[desc]){
    const sw=desc?.swizzle;
-   if(!sw)return orig.call(this,desc);
-   const clean={...desc};delete clean.swizzle;
+   const clean=desc?{...desc}:undefined;
+   if(clean)delete clean.swizzle;
+   const key=JSON.stringify([sw||"rgba",clean||null]);
+   if(Module["pcLowMem"]&&typeof WeakRef==="function"){
+    const hit=cache.get(key)?.deref();if(hit)return hit;
+   }
    const view=orig.call(this,clean);
-   if(/^[rgba01]{4}$/.test(sw)&&sw!=="rgba")views.set(view,sw);
+   if(/^[rgba01]{4}$/.test(sw||"")&&sw!=="rgba")views.set(view,sw);
+   if(Module["pcLowMem"]&&typeof WeakRef==="function"){
+    if(cache.size>=16)cache.delete(cache.keys().next().value);
+    cache.set(key,new WeakRef(view));
+   }
    return view;
-  });return tex;
+  });
+  wrap(tex,"destroy",function(orig,args){cache.clear();return orig.apply(this,args);});return tex;
  }
  wrap(device,"createTexture",function(orig,args){return tagTexture(orig.apply(this,args));});
  wrap(device,"createBindGroup",function(orig,[desc]){

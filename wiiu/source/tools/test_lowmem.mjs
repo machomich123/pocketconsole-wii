@@ -1,0 +1,16 @@
+import fs from "node:fs";import vm from "node:vm";import assert from "node:assert/strict";
+const load=name=>fs.readFileSync(new URL("../../"+name,import.meta.url),"utf8");
+let t=0,views=0,emitted=[],destroyCount=0;
+const device={createShaderModule(){return{}},createRenderPipeline(){return{}},createTexture(){return{createView(d){views++;return{d}},destroy(){destroyCount++}}},createBuffer(){return{destroy(){destroyCount++}}},queue:{submit(){},onSubmittedWorkDone(){return Promise.resolve()}},lost:new Promise(()=>{})};
+const ctx=vm.createContext({Module:{pcLowMem:true,print:s=>{if(s.startsWith("[PCPROFILE] "))emitted.push(JSON.parse(s.slice(12)).profile)}},performance:{now:()=>t},console});
+vm.runInContext(load("pc-gpu-telemetry.js")+"\n"+load("pc-soft-swizzle.js"),ctx);
+ctx.pcGpuTelemetry(device);ctx.pcInstallSwizzle(device);
+const texture=device.createTexture({size:[128,128,1],format:"rgba8unorm"}),desc={format:"rgba8unorm",swizzle:"rrr1"};
+const a=texture.createView(desc),b=texture.createView({...desc}),c=texture.createView({...desc,swizzle:"bgra"});
+assert.equal(a,b);assert.notEqual(a,c);assert.equal(views,2);
+assert.equal(a.d.swizzle,undefined);assert.equal(desc.swizzle,"rrr1");
+texture.destroy();texture.destroy();
+const buffer=device.createBuffer({size:4096});buffer.destroy();buffer.destroy();
+t=1100;device.queue.submit([]);
+assert.equal(emitted[0].texturesDestroyed,1);assert.equal(emitted[0].textureBytesDestroyed,65536);assert.equal(emitted[0].viewsCreated,2);assert.equal(emitted[0].buffersDestroyed,1);assert.equal(emitted[0].bufferBytesDestroyed,4096);assert.equal(destroyCount,4);
+console.log("PASS identical views reused, distinct swizzle preserved, explicit destroy bytes counted only once");

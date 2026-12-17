@@ -20,7 +20,10 @@ for(let i=0;i<600;i++)w.pcRunEvent("stage","follow-up "+i);
 w.pcRunEvent("stage","last",true);
 assert.equal(w.pcRunReport().current.events.length,500);
 assert.equal(w.pcRunReport().current.firstFault.data,first.data);
-w=browser();assert.equal(w.pcRunReport().previous.state,"interrupted");
+// Reproduce loss between full-report flushes.
+now+=100;w.pcRunEvent("memory","[WebGPU] mem: wasmHeap 181.2 MB (live 127.9 free 41.9) | fibers 40/42 | tex 1030 (197.3 MB)");
+w=browser();assert.equal(w.pcRunReport().previous.emergency.memory.data.includes("197.3 MB"),true);
+assert.equal(w.pcRunReport().previous.state,"interrupted");
 assert.equal(w.pcRunReport().previous.inputs.length,2);
 assert.equal(w.pcRunReport().previous.firstFault.data,first.data);
 w.pcRunStart();w.pcRunFail("Out of memory");assert.equal(w.pcRunReport().current.state,"failed");

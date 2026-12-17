@@ -1,20 +1,22 @@
 // Local, bounded run recorder. Never records file bytes or general keyboard input.
-const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1";
-const FLAGS=["compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache"];
+const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1";
+const FLAGS=["compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem"];
 const MAX=2000;
 let prior=null,older=null;try{prior=JSON.parse(localStorage.getItem(KEY)||"null");older=JSON.parse(localStorage.getItem(PREV)||"null")}catch{}
+try{const e=JSON.parse(localStorage.getItem(EMERGENCY)||"null");if(prior&&e?.started===prior.started){prior.emergency=e;}}catch{}
 if(prior?.state==="running")prior={...prior,state:"interrupted"};
 let run=null,base=0,lastSave=0,lastSample=0,dirty=false;
+function checkpoint(type,data){if(!run)return;run.emergency={...(run.emergency||{}),started:run.started,[type]:{ms:Math.round(performance.now()-base),data}};try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency))}catch{}}
 const safe=x=>String(x).replace(/https?:\/\/[^\s]+/gi,"[url]").replace(/(?:\/opfs\/|\/game\/)[^\s]+/g,"[local path]").slice(0,500);
 function profile(){return{browser:navigator.userAgent,screen:{width:screen.width,height:screen.height,viewportWidth:innerWidth,viewportHeight:innerHeight,dpr:devicePixelRatio,touch:navigator.maxTouchPoints},cores:navigator.hardwareConcurrency,wasm:{shared:typeof SharedArrayBuffer==="function",isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==="function"},opfs:typeof navigator.storage?.getDirectory==="function"}}
 function flush(){if(!run||!dirty)return;try{localStorage.setItem(KEY,JSON.stringify(run));lastSave=performance.now();dirty=false}catch{}}
 function event(type,data,force=false){if(!run)return;const e={ms:Math.round(performance.now()-base),type,data};
 if(type==="stage"&&run.startup.length<100&&/^(?:Play pressed|Preparing shared fonts|Shared font|Mobile race|Initializing|Allocat|Before memory|Memory grown|Shared memory|Before pthread|Preparing \d+ workers|Initial workers|Runtime initialized|Calling game|Dispatching game|Game entry|First emulated|First game)|System fonts found|Recompiler disabled|device ready|adapter uniform=|device uniform=|Activate graphic pack/.test(String(data)))run.startup.push(e);
 if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if(force||performance.now()-lastSave>2000)flush()}
-window.pcRunStart=()=>{if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;run={schema:1,build:19,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;run={schema:1,build:20,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
- if(run&&type==="memory"&&typeof value==="string"){const m=value.match(/wasmHeap ([\d.]+) MB \(live ([\d.]+).*?tex \d+ \(([\d.]+) MB\)/);if(m){for(const [i,k] of [[1,"wasmHeapMB"],[2,"liveHeapMB"],[3,"textureMB"]])run.peaks[k]=Math.max(run.peaks[k]||0,Number(m[i]));}}
+ if(run&&type==="memory"&&typeof value==="string"){checkpoint("memory",value);const m=value.match(/wasmHeap ([\d.]+) MB \(live ([\d.]+).*?tex \d+ \(([\d.]+) MB\)/);if(m){for(const [i,k] of [[1,"wasmHeapMB"],[2,"liveHeapMB"],[3,"textureMB"]])run.peaks[k]=Math.max(run.peaks[k]||0,Number(m[i]));}}
  if(type==="stage"&&/^(?:Core: )?\[(?:WebGPU|Cemu)\] (?:ms\/s:|readback forced|gpu thread waits|passes\/s:|passes buffer cache|passes closed|draw breakdown|detail:|guest thread busy|frame pace)/.test(String(value)))return;
  if(run&&!run.firstFault&&typeof value==="string"&&/\[WebGPU\].*(?:error|device lost)|\[PCGPU\].*(?:validation|encoder state|not divisible|device lost)|\b(?:fatal|out of memory|runtime abort)\b/i.test(value)){
   run.firstFault={ms:Math.round(performance.now()-base),type,data:value,context:run.events.slice(-12)};force=true;
@@ -24,10 +26,10 @@ window.pcRunEvent=(type,data,force=false)=>{
 window.pcRunConfig=config=>{if(run){run.actualConfig=config;event("config",config,true)}};
 window.pcRunGpu=(kind,gpu)=>{
  if(!run)return;
- if(kind==="gpuActivity"){run.gpuActivity=gpu;event("gpuActivity",gpu);return;}
+ if(kind==="gpuActivity"){run.gpuActivity=gpu;checkpoint("gpuActivity",gpu);event("gpuActivity",gpu);return;}
  run.device[kind]=gpu;event("capabilities",kind,true);
 };
-window.pcRunStats=stats=>{if(run){for(const k of ["heap","frames","draws"])if(Number.isFinite(stats[k]))run.peaks[k]=Math.max(run.peaks[k]||0,stats[k]);}const now=performance.now();if(now-lastSample<2000)return;lastSample=now;event("stats",stats)};
+window.pcRunStats=stats=>{if(run){for(const k of ["heap","frames","draws"])if(Number.isFinite(stats[k]))run.peaks[k]=Math.max(run.peaks[k]||0,stats[k]);}const now=performance.now();if(now-lastSample<2000)return;lastSample=now;checkpoint("stats",stats);event("stats",stats)};
 window.pcRunInput=(key,down)=>{if(/^(?:left|right|up|down|A|B|X|Y|L|R|ZL|ZR|plus|minus|home)$/.test(key))event("input",{key,down,frame:window.cemuStats?.frames||0},true)};
 window.pcRunReport=()=>({schema:1,current:run,previous:prior||older});
 window.pcRunFail=reason=>{if(run){run.state="failed";if(!run.firstFault)run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
