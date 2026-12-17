@@ -1,0 +1,17 @@
+﻿<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PocketConsole device profile</title><style>body{background:#15191e;color:#edf3fa;font:16px system-ui;max-width:680px;margin:22px auto;padding:16px}button{display:block;margin:12px 0;width:100%;padding:14px;border:0;border-radius:9px;font:inherit;background:#c3e6aa;color:#15231b}textarea{width:100%;height:220px;background:#232c34;color:white;border:1px solid #64748b;border-radius:8px;box-sizing:border-box}a{color:#c2deff}small{color:#bac8d6}</style><h1>Device profile</h1><p>Capture browser and GPU capabilities so PocketConsole can replay your device's limits in PC tests. No game, account, location, or personal files are read. The report stays here until you copy it.</p><button id="run">Capture device profile</button><button id="copy" disabled>Copy profile</button><textarea readonly id="report" placeholder="Profile appears here"></textarea><p id="status"></p><small>This is a capability probe, not a large RAM stress test. It cannot reproduce Metal or iOS memory termination behavior.</small><script type="module">
+const $=id=>document.getElementById(id);
+const limits=o=>Object.fromEntries([...new Set([...Object.getOwnPropertyNames(Object.getPrototypeOf(o)),...Object.keys(o)])].filter(k=>typeof o[k]==="number").map(k=>[k,o[k]]));
+async function gpu(){
+ if(!navigator.gpu)return {available:false};
+ const a=await navigator.gpu.requestAdapter({powerPreference:"high-performance"});if(!a)return{available:false};
+ const result={available:true,features:[...a.features].sort(),limits:limits(a.limits),vendor:a.info?.vendor||"",architecture:a.info?.architecture||""};
+ const d=await a.requestDevice();result.deviceDefaults=limits(d.limits);result.deviceFeatures=[...d.features].sort();d.destroy();return result;
+}
+$('run').onclick=async()=>{
+ $('run').disabled=true;$('status').textContent="Capturing…";
+ const result={schema:1,browser:navigator.userAgent,screen:{width:screen.width,height:screen.height,viewportWidth:innerWidth,viewportHeight:innerHeight,dpr:devicePixelRatio,touch:navigator.maxTouchPoints},cores:navigator.hardwareConcurrency,wasm:{shared:typeof SharedArrayBuffer!=="undefined",isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==="function"&&typeof WebAssembly.promising==="function"},opfs:typeof navigator.storage?.getDirectory==="function"};
+ try{result.gpu=await gpu();}catch(e){result.gpu={error:String(e)};}
+ $('report').value=JSON.stringify(result,null,2);$('copy').disabled=false;$('run').disabled=false;$('status').textContent="Ready. Copy the profile into the chat.";
+};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('report').value);$('status').textContent="Copied."}catch{$('report').focus();$('report').select();$('status').textContent="Select and copy the report."}};
+</script></html>

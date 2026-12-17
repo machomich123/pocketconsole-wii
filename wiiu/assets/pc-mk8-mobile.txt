@@ -1,0 +1,35 @@
+[Definition]
+titleIds = 000500001010ec00,000500001010ed00,000500001010eb00
+name = PocketConsole mobile resolution
+path = "Mario Kart 8/PocketConsole mobile"
+version = 6
+
+[TextureRedefine]
+width = 1280
+height = 720
+formatsExcluded = 0x41A,0x431
+tileModesExcluded = 0x001
+overwriteWidth = 960
+overwriteHeight = 540
+
+[TextureRedefine]
+width = 640
+height = 360
+formats = 0x019,0x806,0x816,0x80e
+tileModesExcluded = 0x001
+overwriteWidth = 480
+overwriteHeight = 270
+
+[TextureRedefine]
+width = 640
+height = 368
+formats = 0x019,0x806,0x816,0x80e
+overwriteWidth = 480
+overwriteHeight = 276
+
+[TextureRedefine]
+width = 1024
+height = 1024
+formats = 0x005
+overwriteWidth = 512
+overwriteHeight = 512

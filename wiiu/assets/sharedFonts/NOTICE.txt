@@ -1,0 +1,5 @@
+Latin subsets of the Noto Sans CJK shared-font replacements from Cemu commit a2c58d6c5950b9aab2c6593baa23bab1ceb90aa9, bin/resources/sharedFonts. Renamed PocketConsole Latin derivatives. Not Nintendo fonts. English/Latin-focused, not full CJK. Original copyright and OFL terms retained in font metadata and OFL.txt.
+Noto Sans SC Medium: Copyright © 2014, 2015 Adobe Systems Incorporated (http://www.adobe.com/).
+Noto Sans KR Medium: Copyright © 2014, 2015 Adobe Systems Incorporated (http://www.adobe.com/).
+Noto Sans JP Medium: Copyright © 2014, 2015 Adobe Systems Incorporated (http://www.adobe.com/).
+Noto Sans TC Medium: Copyright © 2014, 2015 Adobe Systems Incorporated (http://www.adobe.com/).

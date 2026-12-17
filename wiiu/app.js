@@ -1,4 +1,4 @@
-import { bindMobilePad } from "./pc-pad.js";
+import { bindMobilePad } from "./pc-pad.js?v=17";
 // Cemu Web page: native Cemu main window (File/Options/Tools/CPU/NFC/Debug/Help, 6 settings tabs,
 // 4-player Input settings with HTML5 Gamepad API, Separate GamePad view, Graphic Packs, Game Profiles,
 // Hotkeys, Title & Save Manager, Amiibo/NFC, Screenshots), emulator launch, and WebAudio.
@@ -13,7 +13,7 @@ import {
   getActiveName, setActiveName, listConnectedGamepads,
 } from "./input.js";
 import {
-  loadGameProfile, clearShaderCache, clearSpotPassCache, getRecentNfc, stageNfcFile,
+  loadGameProfile, clearShaderCache, clearSpotPassCache, getRecentNfc, stageNfcFile, getOpfsDir, writeOpfsBytes, writeOpfsText,
 } from "./opfs_tools.js";
 import { buildGfxPacksEnv } from "./gfxpacks.js";
 import { initDialogs, matchHotkey } from "./dialogs.js";
@@ -649,6 +649,13 @@ document.addEventListener("visibilitychange", syncWakeLock);
 
 const pcGpuErrors=new Set();
 function handleOutput(line) {
+  if(line.startsWith("[PCPROFILE] ")){
+    try{const x=JSON.parse(line.slice(12));window.pcRunGpu?.(x.kind,x.profile);}catch{}
+    return;
+  }
+
+  if(line.includes("[WebGPU] mem:"))window.pcMemorySample?.(line);
+
   if(/\[PCGPU\]|\[WebGPU\].*error/i.test(line)){
     if(pcGpuErrors.has(line)||pcGpuErrors.size>=20)return;
     pcGpuErrors.add(line);
@@ -1022,6 +1029,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcSetGameName?.(info.name||"game");
   window.pcFirstFrame=false;window.pcFirstDraw=false;
   window.pcRecord?.("Play pressed");
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!!settings.jit,asyncCompile:!!settings.asyncCompile,controllerType:settings.controllerType??null,drawdoneSync:!!settings.drawdoneSync});
   const gp = info.gameProfile || null;
   if (gp?.startWithPadView) { settings.onlyGamepad = true; settings.padView=true; }
 
@@ -1032,7 +1040,32 @@ async function startEmulator(path, gameUrl, info = {}) {
   input.setControllers(activeSlots, profiles);
   document.querySelector("#pcDemo").disabled=true;document.querySelector("#pcChoose").disabled=true;document.querySelector("#pcPlay").disabled=true;document.querySelector("#pcPadToggle").hidden=false;document.querySelector("#pcStop").hidden=false;
 
-  const gfxEnv = await buildGfxPacksEnv();
+  // Install the four open replacements before creating the WASM heap.
+  // Do not overwrite user-provided fonts.
+  if(!query.has("nofonts")){
+    window.pcRecord?.("Preparing shared fonts");
+    const dir=await getOpfsDir("cemu/resources/sharedFonts",true);
+    const response=await fetch("./assets/sharedFonts/manifest.json?v=17");if(!response.ok)throw Error("Font manifest unavailable");
+    const manifest=await response.json();
+    for(const entry of manifest){
+      let have=false;try{const file=await (await dir.getFileHandle(entry.name)).getFile();have=file.size>0;}catch{}
+      if(have)continue;
+      const res=await fetch("./assets/sharedFonts/"+entry.name+"?v=17");if(!res.ok)throw Error("Font unavailable: "+entry.name);
+      const bytes=await res.arrayBuffer();if(bytes.byteLength!==entry.bytes)throw Error("Font size mismatch");
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
+      if(hash!==entry.sha256)throw Error("Font checksum mismatch");
+      await writeOpfsBytes("cemu/resources/sharedFonts/"+entry.name,bytes);
+    }
+    window.pcRecord?.("Shared font files ready");
+  }
+  let gfxEnv = await buildGfxPacksEnv();
+  if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
+    const pack=await fetch("./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const path="graphicPacks/PocketConsoleMobile/rules.txt";
+    await writeOpfsText("cemu/"+path,await pack.text());
+    gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
+    window.pcRecord?.("Mobile race profile: 960x540 and half-size shadow map");
+  }
 
   running = { path, ...info };
   ensureAudio();
@@ -1081,6 +1114,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcWorkerDiag: window.pcWorkerDiag,
     pcGpuTrace: query.has("gputrace"),
     pcAlignmentTest: query.has("aligntest"),
+    pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
@@ -1104,7 +1138,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       m.ENV.CEMU_WEB_AUDIO_DELAY = String(+settings.audioDelay || 4);
       m.ENV.CEMU_WEB_VSYNC = String(+settings.vsync || 0);
       m.ENV.CEMU_WEB_UPSIDE_DOWN = settings.upsideDown ? "1" : "0";
-      m.ENV.CEMU_WEB_DRAWDONE_SYNC = (settings.drawdoneSync || query.has("drawdonesync")) ? "1" : "0";
+      m.ENV.CEMU_WEB_DRAWDONE_SYNC = (settings.drawdoneSync || query.has("drawdonesync") || query.has("raceprofile")) ? "1" : "0";
       m.ENV.CEMU_WEB_ASYNC_COMPILE = settings.asyncCompile && !query.has("gpucompat") ? "1" : "0";
       m.ENV.CEMU_WEB_GAMMA = `${settings.overrideGamma ? 1 : 0},${+settings.targetGamma || 2.2},${settings.displaySrgb ? 0 : (+settings.displayGamma || 2.2)}`;
       m.ENV.CEMU_WEB_SCALE_FILTER = `${+settings.upscaleFilter || 0},${+settings.downscaleFilter || 0}`;
@@ -1122,7 +1156,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       if (query.has("nodirectbc")||query.has("gpucompat")) m.ENV.CEMU_WEB_NO_DIRECT_BC = "1";
       if (query.has("dumpshaders")) m.ENV.CEMU_WEB_DUMP_FAILED_SHADERS = "1";
       if (query.has("hlestats")) m.ENV.CEMU_WEB_HLESTATS = "1";
-      if (query.has("prof")) m.ENV.CEMU_WEB_PROF = "1";
+      if (query.has("prof")||query.has("raceprofile")) m.ENV.CEMU_WEB_PROF = "1";
       if (query.has("dumpgs")) m.ENV.CEMU_WEB_DUMP_GS = "1";
       if (query.has("logflags")) m.ENV.CEMU_LOG_FLAGS = query.get("logflags");
     }],
@@ -1151,7 +1185,7 @@ async function startEmulator(path, gameUrl, info = {}) {
 function stopEmulator() {
   if (!running) return;
   if (settings.confirmStop && !confirm(t("stop.confirm"))) return;
-  location.reload();
+  window.pcRunStop?.();location.reload();
 }
 
 // mouse-look hint
