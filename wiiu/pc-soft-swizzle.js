@@ -130,6 +130,16 @@ function pcInstallSwizzle(device){
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
  let nativeTail=Promise.resolve(),nativeRequests=0;
+ let lastDrain={textures:0,bytes:0},drains=0;
+ async function drain(){
+  if(!Module.pcBurstGuard||!device.pcGpuPressure)return;
+  const current=device.pcGpuPressure();
+  if(current.textures-lastDrain.textures<128&&current.bytes-lastDrain.bytes<8*1024*1024)return;
+  const n=++drains;log("allocation drain begin "+n+" textures="+(current.textures-lastDrain.textures));
+  // This is an existing asynchronous boundary; never suspend a synchronous texture call.
+  // Yield without introducing a fence dependency that can deadlock an open render pass.
+  await new Promise(r=>setTimeout(r,32));lastDrain=device.pcGpuPressure();log("allocation drain end "+n);
+ }
  if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,paceTail=Promise.resolve(),paceCount=0;
  function pace(){
@@ -172,14 +182,14 @@ function pcInstallSwizzle(device){
    const n=++nativeRequests;
    const job=nativeTail.then(async()=>{
     if(n<=3||n%25===0)log("serial compile begin "+n);
-    const result=await make();
+    await drain();const result=await make();
     await new Promise(r=>setTimeout(r,8));
     if(n<=3||n%25===0)log("serial compile end "+n);
     return result;
    });
    nativeTail=job.catch(()=>{});return job;
   }
-  return paced?pace().then(make):Promise.resolve(make());
+  return paced?pace().then(drain).then(make):Module.pcBurstGuard?drain().then(make):Promise.resolve(make());
  });
  function shaderVariant(mod,map,key){
   const info=modules.get(mod);if(!info)return mod;

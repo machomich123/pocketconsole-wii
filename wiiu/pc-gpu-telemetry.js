@@ -6,7 +6,10 @@ function pcGpuTelemetry(device){
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const wrap=(obj,name,after)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){const result=orig.apply(this,args);try{after(result,args[0]);}catch{}return result;}})}catch{}};
  const trace=!!Module["pcShaderTrace"];
- const burst=()=>{if(trace)emit("gpuBurst",snapshot());};
+ const formats=new Map();let burstStart=performance.now(),burstTextures=0,burstBytes=0;
+ const snapshotFormats=()=>Object.fromEntries([...formats.entries()].sort((a,b)=>b[1][0]-a[1][0]).slice(0,12));
+ if(Module.pcBurstGuard)device.pcGpuPressure=()=>({textures:counters.texturesCreated,bytes:counters.textureBytesEstimated,submits:counters.submits});
+ const burst=()=>{if(trace){const now=performance.now(),dt=now-burstStart;const n=counters.texturesCreated-burstTextures,b=counters.textureBytesEstimated-burstBytes;emit("gpuBurst",{...snapshot(),windowMs:Math.round(dt),windowTextures:n,windowBytes:b,formats:snapshotFormats()});if(dt>=500){burstStart=now;burstTextures=counters.texturesCreated;burstBytes=counters.textureBytesEstimated;}}};
  const bytes=d=>{
   const s=d.size, w=Number(s.width??s[0]??1),h=Number(s.height??s[1]??1),z=Number(s.depthOrArrayLayers??s[2]??1);
   const format=String(d.format||"");let block=1,bpp=4;
@@ -16,7 +19,7 @@ function pcGpuTelemetry(device){
   return total;
  };
  wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});burst();});
- wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;}});wrap(resource,"createView",()=>{counters.viewsCreated++;});if(counters.texturesCreated%32===0)burst();});
+ wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);const k=String(d.format||"unknown");const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;}});wrap(resource,"createView",()=>{counters.viewsCreated++;});if(counters.texturesCreated%32===0)burst();});
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
   lastSnapshot=snapshot();emit("gpuActivity",lastSnapshot);

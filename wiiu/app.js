@@ -1125,6 +1125,8 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcShaderTrace: query.has("shadertrace"),
     pcAttachmentFix: query.has("attachmentfix"),
     pcSerialCompile: query.has("serialcompile"),
+    pcBindingFix: query.has("bindingfix"),
+    pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,

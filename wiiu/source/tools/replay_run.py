@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -13,17 +13,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
   for k,v in [("Cross-Origin-Opener-Policy","same-origin"),("Cross-Origin-Embedder-Policy","require-corp"),("Cross-Origin-Resource-Policy","same-origin")]:self.send_header(k,v)
   super().end_headers()
  def log_message(self,*a):pass
-def load_report(path):
- data=json.loads(path.read_text(encoding="utf-8-sig"))
+def load_report(path,base_report=None):
+ raw=path.read_text(encoding="utf-8-sig").strip()
+ if raw.startswith("PCLOG 1 "):
+  if base_report is None:raise ValueError("Short log needs --base-report with the original device capability profile")
+  compact=json.loads(raw[8:]);base=load_report(base_report);keys=compact["keys"]
+  def unpack(x):return {"ms":x[0],"data":dict(zip(keys,x[1:]))} if x else None
+  emergency={k:v for k,v in zip(("gpuActivity","gpuBurst"),map(unpack,compact["gpu"])) if v}
+  for key,field in (("stats","lastStats"),("memory","lastMemory")):
+   if compact.get(field):emergency[key]=compact[field]
+  events=[{"ms":ms,"type":"stage","data":data} for ms,data in compact.get("startup",[])]
+  if emergency.get("stats"):events.append({"type":"stats",**emergency["stats"]})
+  events.extend({"type":"visibility","ms":ms,"data":v} for ms,v in compact.get("visibility",[]))
+  return {"schema":1,"build":compact["v"],"device":base["device"],"config":{k:base.get("config",{}).get(k,"") for k in compact["flags"]},"state":compact["state"],"events":events,"inputs":[{"type":"input","ms":ms,"data":{"key":k,"down":bool(down),"frame":frame}} for ms,k,down,frame in compact.get("inputs",[])],"peaks":compact.get("peaks",{}),"emergency":emergency,"firstFault":compact.get("firstFault"),"short_log":True}
+ data=json.loads(raw)
  if data.get("schema")!=1:raise ValueError("Unsupported report schema")
  data=data.get("report",data)
  run=data.get("current") or data.get("previous") or data
  if not isinstance(run.get("device"),dict):raise ValueError("Missing device")
  return run
 def replay(args):
- run=load_report(args.report);dev=run["device"];scr=dev.get("screen",{})
+ run=load_report(args.report,args.base_report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"25"})
+ cfg.update({"nonet":"","v":"26"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""
@@ -96,7 +108,7 @@ def replay(args):
      due=(e["ms"]-offset)/1000
      if due>args.seconds:break
      d=e["data"];key=d["key"]
-     if args.frame_replay and d.get("down") and first_target and d.get("frame"):
+     if args.frame_replay and not run.get("short_log") and d.get("down") and first_target and d.get("frame"):
       # Phone frame snapshots are sampled, not exact input frames. Anchor down events
       # to relative frame progress, but preserve original press durations.
       goal=first_actual+max(0,int(d["frame"])-first_target)
@@ -152,6 +164,13 @@ def replay(args):
     got=(actual.get("current") or {}).get("device",{}).get("gpuDevice",{}).get("limits",{})
     diff={k:{"target":v,"actual":got.get(k)} for k,v in target.items() if got.get(k)!=v}
     (args.out/"device-limit-differences.json").write_text(json.dumps(diff,indent=2),encoding="utf8")
+    trace_points=[json.loads(line) for line in tracepath.read_text(encoding="utf8").splitlines() if line.strip()]
+    burst=compare_burst(run,trace_points)
+    (args.out/"burst-comparison.json").write_text(json.dumps(burst,indent=2),encoding="utf8")
+    verdict=quality_gate(run,actual.get("current") or {},samples,errors,burst)
+    (args.out/"quality-gate.json").write_text(json.dumps(verdict,indent=2),encoding="utf8")
+    print("Quality gate:",verdict,flush=True)
+    if args.strict_race and not verdict["passed"]:raise RuntimeError("Race replay failed quality gate")
     print("Replay complete; inputs:",len(events),"errors:",errors,"stats:",page.evaluate("window.cemuStats"),"device limit differences:",len(diff),flush=True)
     if errors:raise RuntimeError("Replay encountered browser errors")
    except Exception:
@@ -180,7 +199,30 @@ def compare_envelope(target,actual,samples):
    metrics[name]={"phone_last":g,"pc_peak":peak,"reached":peak>=g}
  crossing=next((s for s in samples if metrics and any(all(snap.get(k,0)>=v["phone_last"] for k,v in metrics.items()) for snap in snapshots(s))),None)
  return {"phone_last_checkpoint_ms":end,"phone_state":target.get("state"),"metrics":metrics,"all_counts_reached_in_one_sample":crossing is not None,"first_crossing":crossing,"phone_peaks":target.get("peaks"),"pc_peaks":actual.get("peaks"),"pc_first_fault":actual.get("firstFault"),"sample_count":len(samples),"scope":"Resource-count envelope only; not physical iOS memory or equivalent driver execution."}
+def compare_burst(target,trace):
+ e=target.get("emergency",{});a=e.get("gpuActivity",{});b=e.get("gpuBurst",{});dt=b.get("ms",0)-a.get("ms",0)
+ fields=("texturesCreated","textureBytesEstimated","texturesDestroyed","viewsCreated")
+ if dt<=0:return {"available":False}
+ goal={k:b.get("data",{}).get(k,0)-a.get("data",{}).get(k,0) for k in fields}
+ points=sorted([p for p in trace if p.get("type")=="gpuBurst"],key=lambda p:p["ms"])
+ j=0;best={k:0 for k in fields};crossed=False
+ for i,p in enumerate(points):
+  while j<i and p["ms"]-points[j]["ms"]>dt:j+=1
+  delta={k:p["data"].get(k,0)-points[j]["data"].get(k,0) for k in fields}
+  best={k:max(best[k],delta[k]) for k in fields}
+  if all(delta[k]>=goal[k] for k in fields):crossed=True
+ return {"available":bool(points),"window_ms":dt,"phone_delta":goal,"pc_peak_delta":best,"same_window_crossed":crossed,"note":"Sampled resource counters; no equivalence to Metal process memory."}
+def quality_gate(target,actual,samples,errors,burst):
+ # A live browser and high cumulative allocation count alone are not success.
+ tail=[s.get("stats") or {} for s in samples[-20:]]
+ frames=[s.get("frames",0) for s in tail];advanced=max(frames,default=0)-min(frames,default=0)
+ last_fps=tail[-1].get("fps",0) if tail else 0
+ reasons=[]
+ if errors or actual.get("firstFault"):reasons.append("browser/core fault")
+ if last_fps<10 or advanced<60:reasons.append("no sustained frame progress at end")
+ if burst.get("available") and not burst.get("same_window_crossed"):reasons.append("phone allocation burst not reproduced")
+ return {"passed":not reasons,"reasons":reasons,"last_fps":last_fps,"last_20_sample_frame_advance":advanced,"visual_race_confirmation_required":True}
 if __name__=="__main__":
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true");p.add_argument("--lean",action="store_true");p.add_argument("--shadertrace",action="store_true");p.add_argument("--attachmentfix",action="store_true")
+ p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true");p.add_argument("--lean",action="store_true");p.add_argument("--shadertrace",action="store_true");p.add_argument("--attachmentfix",action="store_true");p.add_argument("--base-report",type=pathlib.Path);p.add_argument("--strict-race",action="store_true")
  replay(p.parse_args())
