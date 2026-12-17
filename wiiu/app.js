@@ -1014,7 +1014,7 @@ async function launchGame(g) {
     gameProfile: gp,
     subPath: g.base.e.subPath || "",
     extraTitles,
-  }); } catch(e) { document.querySelector("#pcCompat").hidden=false;document.querySelector("#pcCompat").classList.add("bad");window.pcRecord?.("Launch failed: "+(e.message||String(e)));document.querySelector("#pcCompat").textContent="Launch failed: "+(e.message||String(e)); log("Launch failed: "+e); }
+  }); } catch(e) { document.querySelector("#pcCompat").hidden=false;document.querySelector("#pcCompat").classList.add("bad");window.pcRecord?.("Launch failed: "+(e.message||String(e)));document.querySelector("#pcCompat").textContent="Launch failed: "+(e.message||String(e)); log("Launch failed: "+e); dismissNote("boot"); $("status").textContent="Startup failed"; document.querySelector("#pcStop").textContent="Reload"; }
 }
 
 async function startEmulator(path, gameUrl, info = {}) {
@@ -1072,6 +1072,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   await window.pcCheckpoint?.("Initializing Cemu runtime");
   module = await CemuModule({
     pcPoolSize: window.pcPoolSize,
+    pcAllocationYield: query.has("gentlemem"),
     pcCompactMemory: window.pcCompactMemory,
     pcFixedMemory: window.pcFixedMemory,
     pcStagedMemory: window.pcStagedMemory,
@@ -1149,7 +1150,7 @@ async function startEmulator(path, gameUrl, info = {}) {
 function stopEmulator() {
   if (!running) return;
   if (settings.confirmStop && !confirm(t("stop.confirm"))) return;
-  location.assign(location.pathname);
+  location.reload();
 }
 
 // mouse-look hint

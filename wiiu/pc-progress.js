@@ -2,8 +2,8 @@
 export function progressFor(stage,target=2048){
  if(/^Play pressed/.test(stage))return 5;
  if(/^Initializing Cemu runtime/.test(stage))return 10;
- if(/^Before pthread/.test(stage))return 12;
- if(/^Preparing .*workers/.test(stage))return 15;
+ if(/^Before pthread/.test(stage))return 52;
+ if(/^Preparing .*workers/.test(stage))return 55;
  if(/^Allocating /.test(stage))return 17;
  if(/^Allocated 256/.test(stage))return 22;
  const m=stage.match(/^Memory grown to (\d+) MiB/);
