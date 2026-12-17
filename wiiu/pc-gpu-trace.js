@@ -6,7 +6,7 @@ function pcGpuInstrument(device){
   if(seen.has(key)||seen.size>=8)return;seen.add(key);
   const line="[PCGPU] "+where+": "+msg+" | recent "+ring.slice(-8).join(" > ");
   Module["printErr"]?.(line.slice(0,480));
-  if(ENVIRONMENT_IS_PTHREAD)void pcWorkerSend(line);
+  // GPU messages already reach the main thread through printErr.
  };
  function wrap(obj,name,scope,after){
   if(!obj||typeof obj[name]!=="function")return;

@@ -1080,6 +1080,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcCheckpoint: window.pcCheckpoint,
     pcWorkerDiag: window.pcWorkerDiag,
     pcGpuTrace: query.has("gputrace"),
+    pcAlignmentTest: query.has("aligntest"),
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
