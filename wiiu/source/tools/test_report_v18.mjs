@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,24);assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,25);assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,153.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));

@@ -17,7 +17,7 @@ device.createBuffer({size:8388608});device.createTexture({size:{width:256,height
 device.createTexture({size:[64,64,1],format:"bc1-rgba-unorm",mipLevelCount:1});device.createRenderPipeline({});
 now=1100;device.queue.submit([]);assert.equal(emit.length,1);
 const m=emit[0].profile;assert.equal(m.buffersCreated,1);assert.equal(m.bufferBytesCreated,8388608);assert.equal(m.textureBytesEstimated,262144+2048);assert.equal(m.pipelinesCreated,1);assert.equal(m.submits,1);
-now=2200;device.queue.submit([]);assert.equal(emit[1].profile.fencePending,true);
+now=2200;device.queue.submit([]);assert.equal(emit[1].profile.fencePending,true);assert.equal(emit[1].profile.fencePendingMs,1100);
 now=2400;resolveFence();await Promise.resolve();await Promise.resolve();await Promise.resolve();
 now=3300;device.queue.submit([]);assert.equal(emit[2].profile.lastFenceMs,1300);
 lose({reason:"unknown",message:"synthetic GPU failure"});await Promise.resolve();await Promise.resolve();

@@ -1,11 +1,12 @@
 // Lightweight, approximate GPU resource telemetry. No readback, no texture data.
 function pcGpuTelemetry(device){
  const counters={buffersCreated:0,bufferBytesCreated:0,texturesCreated:0,textureBytesEstimated:0,pipelinesCreated:0,buffersDestroyed:0,bufferBytesDestroyed:0,texturesDestroyed:0,textureBytesDestroyed:0,viewsCreated:0,largestBufferBytes:0,bufferCacheBytes:0,submits:0,lastFenceMs:null};
- let last=performance.now(), pending=false, stopped=false, lastSnapshot=null;
+ let last=performance.now(), pending=false, stopped=false, lastSnapshot=null, fenceStart=0;
+ const snapshot=()=>({...counters,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const wrap=(obj,name,after)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){const result=orig.apply(this,args);try{after(result,args[0]);}catch{}return result;}})}catch{}};
  const trace=!!Module["pcShaderTrace"];
- const burst=()=>{if(trace)emit("gpuBurst",{...counters,fencePending:pending});};
+ const burst=()=>{if(trace)emit("gpuBurst",snapshot());};
  const bytes=d=>{
   const s=d.size, w=Number(s.width??s[0]??1),h=Number(s.height??s[1]??1),z=Number(s.depthOrArrayLayers??s[2]??1);
   const format=String(d.format||"");let block=1,bpp=4;
@@ -18,8 +19,8 @@ function pcGpuTelemetry(device){
  wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;}});wrap(resource,"createView",()=>{counters.viewsCreated++;});if(counters.texturesCreated%32===0)burst();});
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
-  lastSnapshot={...counters,fencePending:pending};emit("gpuActivity",lastSnapshot);
-  if(!pending){pending=true;const start=performance.now();device.queue.onSubmittedWorkDone().then(()=>{counters.lastFenceMs=Math.round(performance.now()-start);},()=>{}).finally(()=>{pending=false});}
+  lastSnapshot=snapshot();emit("gpuActivity",lastSnapshot);
+  if(!pending){pending=true;const start=fenceStart=performance.now();device.queue.onSubmittedWorkDone().then(()=>{counters.lastFenceMs=Math.round(performance.now()-start);},()=>{}).finally(()=>{pending=false});}
  });
- device.lost.then(info=>{stopped=true;emit("gpuActivity",{...counters,fencePending:pending});Module["printErr"]?.("[WebGPU] device lost: "+info.reason+" "+String(info.message||"").slice(0,200));}).catch(()=>{});
+ device.lost.then(info=>{stopped=true;emit("gpuActivity",snapshot());Module["printErr"]?.("[WebGPU] device lost: "+info.reason+" "+String(info.message||"").slice(0,200));}).catch(()=>{});
 }

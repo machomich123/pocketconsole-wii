@@ -128,6 +128,9 @@ function pcInstallSwizzle(device){
  let deferred=0,compiled=0,compiling=0;
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
+ const serial=!!Module.pcSerialCompile;
+ let nativeTail=Promise.resolve(),nativeRequests=0;
+ if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,paceTail=Promise.resolve(),paceCount=0;
  function pace(){
   if(!paced)return Promise.resolve();
@@ -148,7 +151,7 @@ function pcInstallSwizzle(device){
   paceTail=job.catch(()=>{});return job;
  }
  const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
- const canDefer=desc=>lazy&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
+ const canDefer=desc=>lazy&&!serial&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
  function compile(desc){
   const id=++compiling;
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
@@ -163,6 +166,19 @@ function pcInstallSwizzle(device){
  wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
   const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
    return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc));};
+  if(serial){
+   // Serialize completion, not only request initiation. Yield after each actual
+   // asynchronous native pipeline. No fence waits, no skipped draw calls.
+   const n=++nativeRequests;
+   const job=nativeTail.then(async()=>{
+    if(n<=3||n%25===0)log("serial compile begin "+n);
+    const result=await make();
+    await new Promise(r=>setTimeout(r,8));
+    if(n<=3||n%25===0)log("serial compile end "+n);
+    return result;
+   });
+   nativeTail=job.catch(()=>{});return job;
+  }
   return paced?pace().then(make):Promise.resolve(make());
  });
  function shaderVariant(mod,map,key){

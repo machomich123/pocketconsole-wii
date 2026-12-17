@@ -1,23 +1,24 @@
 // Local, bounded run recorder. Never records file bytes or general keyboard input.
 const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1";
-const FLAGS=["compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix"];
+const FLAGS=["compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile"];
 const MAX=2000;
 let prior=null,older=null;try{prior=JSON.parse(localStorage.getItem(KEY)||"null");older=JSON.parse(localStorage.getItem(PREV)||"null")}catch{}
 try{const e=JSON.parse(localStorage.getItem(EMERGENCY)||"null");if(prior&&e?.started===prior.started){prior.emergency=e;}}catch{}
 if(prior?.state==="running")prior={...prior,state:"interrupted"};
-let run=null,base=0,lastSave=0,lastSample=0,dirty=false;
-function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,[type]:point};try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency))}catch{}
+let run=null,base=0,lastSave=0,lastSample=0,dirty=false,lastEmergency=-Infinity;
+function persistEmergency(){if(!run?.emergency)return;try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency));lastEmergency=performance.now();}catch{}}
+function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,[type]:point};if(!/^(nativeBegin|nativeEnd|gpuBurst)$/.test(type)||performance.now()-lastEmergency>=100)persistEmergency();
  // Local replay can stream individual checkpoints to its external host.
  // No diagnostics upload, network endpoint or extra retention on the phone.
  if(typeof window.pcReplayTrace==="function"&&/^(nativeBegin|nativeEnd|gpuBurst|texturePaceBegin|texturePaceEnd)$/.test(type)){try{window.pcReplayTrace({type,...point}).catch(()=>{})}catch{}}
 }
 const safe=x=>String(x).replace(/https?:\/\/[^\s]+/gi,"[url]").replace(/(?:\/opfs\/|\/game\/)[^\s]+/g,"[local path]").slice(0,500);
 function profile(){return{browser:navigator.userAgent,screen:{width:screen.width,height:screen.height,viewportWidth:innerWidth,viewportHeight:innerHeight,dpr:devicePixelRatio,touch:navigator.maxTouchPoints},cores:navigator.hardwareConcurrency,wasm:{shared:typeof SharedArrayBuffer==="function",isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==="function"},opfs:typeof navigator.storage?.getDirectory==="function"}}
-function flush(){if(!run||!dirty)return;try{localStorage.setItem(KEY,JSON.stringify(run));lastSave=performance.now();dirty=false}catch{}}
+function flush(){if(!run)return;persistEmergency();if(!dirty)return;try{localStorage.setItem(KEY,JSON.stringify(run));lastSave=performance.now();dirty=false}catch{}}
 function event(type,data,force=false){if(!run)return;const e={ms:Math.round(performance.now()-base),type,data};
 if(type==="stage"&&run.startup.length<100&&/^(?:Play pressed|Preparing shared fonts|Shared font|Mobile race|Initializing|Allocat|Before memory|Memory grown|Shared memory|Before pthread|Preparing \d+ workers|Initial workers|Runtime initialized|Calling game|Dispatching game|Game entry|First emulated|First game)|System fonts found|Recompiler disabled|device ready|adapter uniform=|device uniform=|Activate graphic pack/.test(String(data)))run.startup.push(e);
 if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if(force||performance.now()-lastSave>2000)flush()}
-window.pcRunStart=()=>{if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;run={schema:1,build:24,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:25,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
