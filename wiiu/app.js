@@ -648,7 +648,7 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", syncWakeLock);
 
 function handleOutput(line) {
-  if(!window.pcFirstFrame&&/\[Cemu\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
+  if(!window.pcFirstFrame&&/\[Cemu\]|\[CemuLog\]|\[DBG\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
   if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
     s.push(Math.round(performance.now() / 1000) + " " + line);
@@ -1008,8 +1008,10 @@ async function launchGame(g) {
 }
 
 async function startEmulator(path, gameUrl, info = {}) {
-  window.pcRecord?.("Play pressed");
   if (running) return;
+  window.pcSetGameName?.(info.name||"game");
+  window.pcFirstFrame=false;
+  window.pcRecord?.("Play pressed");
   const gp = info.gameProfile || null;
   if (gp?.startWithPadView) { settings.onlyGamepad = true; settings.padView=true; }
 
@@ -1065,6 +1067,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcStagedMemory: window.pcStagedMemory,
     pcStage: window.pcRecord,
     pcCheckpoint: window.pcCheckpoint,
+    pcWorkerDiag: window.pcWorkerDiag,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
