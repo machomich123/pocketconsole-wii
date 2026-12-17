@@ -1060,11 +1060,12 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRecord?.("Initializing Cemu runtime");
   module = await CemuModule({
     pcPoolSize: window.pcPoolSize,
+    pcCompactMemory: window.pcCompactMemory,
     pcFixedMemory: window.pcFixedMemory,
     pcStagedMemory: window.pcStagedMemory,
     pcStage: window.pcRecord,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + p, location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
