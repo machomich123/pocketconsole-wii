@@ -1126,6 +1126,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcAttachmentFix: query.has("attachmentfix"),
     pcSerialCompile: query.has("serialcompile"),
     pcBindingFix: query.has("bindingfix"),
+    pcViewless: query.has("viewless"),
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),

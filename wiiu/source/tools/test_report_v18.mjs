@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,26);assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,27);assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,153.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));
@@ -19,4 +19,4 @@ assert.ok(!j.current.events.some(e=>String(e.data).includes("profiler spam")));
 assert.ok(el("#pcReportStatus").textContent.includes("Report copied"));assert.ok(copied.length<5000);
 console.log("PASS clipboard full report, peak memory, GPU activity, original config, first fault, startup retention, filtered repetitive profiling");
 
-const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,26);
+const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,27);
