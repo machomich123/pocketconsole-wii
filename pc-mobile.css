@@ -1,0 +1,49 @@
+/* PocketConsole player-facing layout; emulator DOM and input IDs retained. */
+[hidden]{display:none!important}
+body{background:#101214;color:#f4f4f5}
+.app-shell{max-width:960px;margin:auto}
+.topbar{gap:8px;padding:9px 12px;align-items:center}
+.brand{gap:7px;min-width:0}
+.brand .mark{width:24px;height:24px}
+.brand h1{font:700 17px/1.2 system-ui;white-space:nowrap}
+.brand small{font:500 11px system-ui;color:#a1a1aa}
+.pc-tech,.status-pill,.scanlines,.power-light,.drop-badge,.transport-sep{display:none!important}
+.status-pill.error{display:inline-flex!important}
+.topbar-actions{gap:5px;align-items:center}
+.topbar-actions .icon-button{min-width:0;padding:7px 9px;font:600 12px system-ui;min-height:34px}
+.workspace{gap:0}
+.play-area{padding:6px 9px!important}
+.crt-set{padding:0!important;border:0!important;border-radius:8px!important;background:none!important;box-shadow:none!important}
+.lcd-strip{margin:0 0 5px!important;padding:5px 8px!important;font-size:11px!important}
+.crt-bezel{padding:0!important;border:0!important;background:#000!important;border-radius:5px!important;box-shadow:none!important}
+.screen-viewport{border:0!important;border-radius:4px!important;background:#000}
+.crt-footer{display:flex!important;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0!important}
+.crt-footer .transport{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;flex:1 0 100%;gap:5px;overflow:visible!important}
+.crt-footer .transport button,.crt-footer .transport .file-button{width:100%;min-height:43px!important;display:flex!important;flex-direction:column;justify-content:center;align-items:center;gap:2px;padding:4px 2px!important}
+.crt-footer .transport .btn-text{display:block!important;font:600 11px/1.1 system-ui;text-align:center;white-space:normal}
+.crt-footer .transport .glyph{font-size:15px}
+.crt-footer .transport .file-button:first-child{background:#c4ed9a;color:#142016}
+.pc-field-label{font:600 11px system-ui;margin-right:5px}
+.aspect-select{display:flex!important;align-items:center;gap:4px}
+.volume-dial{margin-left:auto}
+.pc-controller-note{font:11px system-ui;color:#a1a1aa;margin:4px 0}
+.touch-controls{margin-top:0!important;padding:4px 0!important;gap:8px!important;touch-action:none}
+.touch-controls button{touch-action:none}
+body:not(.panel-hidden) .control-panel{margin-top:10px}
+#pc-start-status{font-size:12px!important}
+@media(max-width:600px){
+ .topbar{flex-wrap:wrap;justify-content:space-between}
+ .topbar-actions{justify-content:flex-start!important;flex:1 0 100%;flex-wrap:wrap}
+ .lcd-meta{max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .screen-viewport{min-height:0!important}
+ .touch-dpad{grid-template-columns:repeat(3,43px)!important;grid-template-rows:repeat(3,43px)!important}
+ .touch-face button{min-width:53px!important;min-height:53px!important}
+}
+@media(orientation:landscape) and (max-height:550px){
+ .topbar{padding:3px 8px}
+ .topbar-actions{flex:0 1 auto}
+ .play-area{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:4px}
+ .crt-set{grid-row:1 / span 2}
+ .pc-controller-note{grid-column:2}
+ .touch-controls{grid-column:2;display:flex!important;flex-direction:column;align-items:center}
+}

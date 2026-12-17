@@ -1,6 +1,6 @@
 ﻿const msg=document.createElement('div');
 msg.style.cssText='position:relative;padding:10px;background:#172133;color:white;font:14px system-ui;z-index:10000;overflow-wrap:anywhere';
-document.body.prepend(msg);
+msg.id='pc-start-status'; document.body.prepend(msg);
 const show=t=>msg.textContent='PocketConsole Lab | '+t;
 window.addEventListener('error',e=>show('Error: '+(e.message||e.filename||'worker error')));
 window.addEventListener('unhandledrejection',e=>show('Error: '+String(e.reason)));
@@ -18,6 +18,7 @@ async function start(){
  }
  sessionStorage.removeItem('pc-coi-reload');
  show('Shared memory OK | WebGPU: '+(navigator.gpu?'available':'unavailable')+' | Choose Open disc. Experimental, not yet iPhone validated.');
- await import('./src/bootstrap.js');
+ await import('./src/bootstrap.js?v=2');
+ msg.hidden=true;
 }
 start().catch(e=>show('Startup failed: '+e.message));

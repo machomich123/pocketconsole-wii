@@ -3,9 +3,10 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>wasm-dolphin</title>
+    <title>PocketConsole | Wii</title>
     <link rel="icon" href="data:,">
-    <link rel="stylesheet" href="./src/styles.css">
+    <link rel="stylesheet" href="./src/styles.css?v=2">
+  <link rel="stylesheet" href="./pc-mobile.css?v=2">
   </head>
   <body>
     <div class="app-shell">
@@ -13,18 +14,18 @@
         <div class="brand">
           <span class="mark" aria-hidden="true"></span>
           <div>
-            <h1>wasm-dolphin</h1>
-            <p id="coreLabel">WebAssembly host</p>
+            <h1>PocketConsole <small>Wii</small></h1>
+            <p id="coreLabel" class="pc-tech">WebAssembly host</p>
           </div>
         </div>
         <div class="topbar-actions">
           <span class="status-pill" id="statusPill">Booting</span>
-          <button class="icon-button" id="overlayToggle" type="button" title="Toggle FPS overlay" aria-pressed="true">FPS</button>
-          <button class="icon-button" id="debugToggle" type="button" title="Toggle diagnostics" aria-expanded="false" aria-controls="debugPanel">DBG</button>
+          <button class="icon-button" id="overlayToggle" type="button" title="Toggle FPS overlay" aria-pressed="false">Stats</button>
+          <button class="icon-button" id="debugToggle" type="button" title="Toggle diagnostics" aria-expanded="false" aria-controls="debugPanel">Debug</button>
           <button class="icon-button tip" id="panelToggle" type="button"
                   data-tip="Show or hide the side panel" aria-expanded="true"
-                  aria-controls="controlPanel" aria-label="Hide side panel">PANEL</button>
-          <button class="icon-button" id="fullscreenButton" type="button" title="Fullscreen" aria-label="Fullscreen">[]</button>
+                  aria-controls="controlPanel" aria-label="Show side panel">Settings</button>
+          <button class="icon-button" id="fullscreenButton" type="button" title="Fullscreen" aria-label="Fullscreen">Fullscreen</button>
         </div>
       </header>
 
@@ -42,7 +43,7 @@
               <div class="screen-viewport">
                 <canvas id="screen" width="640" height="480" aria-label="Emulator screen"></canvas>
                 <div class="blank-probe-notice" id="blankProbeNotice" role="status" hidden></div>
-                <div class="screen-osd" id="screenHud">
+                <div class="screen-osd" id="screenHud" hidden>
                   <span><strong id="hudFps">0</strong> present</span>
                   <span><strong id="hudVisualFps">0</strong> visual</span>
                   <span><strong id="hudSpeed">0%</strong> speed</span>
@@ -73,37 +74,37 @@
             <div class="crt-footer">
               <span class="power-light"></span>
               <div class="transport" aria-label="Playback controls">
-                <label class="file-button tip" data-tip="Open a GameCube disc image">
+                <label class="file-button tip" data-tip="Choose a Wii or GameCube game (.rvz, .iso, .wbfs)">
                   <span class="glyph" aria-hidden="true">&#x23CF;</span>
-                  <span class="btn-text">Open disc</span>
+                  <span class="btn-text">Choose game</span>
                   <input id="romInput" type="file" accept=".iso,.gcm,.rvz,.wbfs,.wad,.dol,.elf">
                 </label>
                 <button id="runButton" class="tip" type="button" data-tip="Pause or resume emulation" aria-label="Pause">
-                  <span class="glyph" aria-hidden="true">&#x23F8;</span>
+                  <span class="glyph" aria-hidden="true">&#x23F8;</span><span class="btn-text">Pause</span>
                 </button>
                 <button id="resetButton" class="tip" type="button" data-tip="Reset the console" aria-label="Reset">
-                  <span class="glyph" aria-hidden="true">&#x21BB;</span>
+                  <span class="glyph" aria-hidden="true">&#x21BB;</span><span class="btn-text">Restart</span>
                 </button>
                 <button id="muteButton" class="tip" type="button" data-tip="Mute or unmute audio" aria-label="Muted">
-                  <span class="glyph" aria-hidden="true">&#x1F507;</span>
+                  <span class="glyph" aria-hidden="true">&#x1F507;</span><span class="btn-text">Sound</span>
                 </button>
                 <span class="transport-sep" aria-hidden="true"></span>
                 <button id="saveButton" class="tip" type="button" data-tip="Save state to a slot" aria-label="Save state">
-                  <span class="glyph" aria-hidden="true">&#x1F4BE;</span>
+                  <span class="glyph" aria-hidden="true">&#x1F4BE;</span><span class="btn-text">Save</span>
                 </button>
                 <button id="loadButton" class="tip" type="button" data-tip="Load state from a slot" aria-label="Load state">
-                  <span class="glyph" aria-hidden="true">&#x21BA;</span>
+                  <span class="glyph" aria-hidden="true">&#x21BA;</span><span class="btn-text">Load</span>
                 </button>
                 <button id="dlStateButton" class="tip" type="button" data-tip="Download the current save state" aria-label="Download state">
-                  <span class="glyph" aria-hidden="true">&#x2B07;</span>
+                  <span class="glyph" aria-hidden="true">&#x2B07;</span><span class="btn-text">Export save</span>
                 </button>
                 <label class="file-button tip" data-tip="Upload a save state file" aria-label="Upload state">
                   <span class="glyph" aria-hidden="true">&#x2B06;</span>
-                  <input id="ulStateInput" type="file" accept=".sav,.gci,.raw">
+                  <span class="btn-text">Import save</span><input id="ulStateInput" type="file" accept=".sav,.gci,.raw">
                 </label>
               </div>
                             <label class="aspect-select tip" data-tip="Screen aspect ratio">
-                <span class="sr-only">Aspect ratio</span>
+                <span class="pc-field-label">Screen</span>
                 <select id="aspectSelect">
                   <option value="4:3">4:3</option>
                   <option value="16:9">16:9</option>
@@ -117,7 +118,7 @@
                             </div>
                             </div>
                             
-                            <div class="touch-controls" aria-label="Touch controls">
+                            <p class="pc-controller-note">Gamepad controls · Wii Remote motion not yet connected</p><div class="touch-controls" aria-label="Touch controls">
                             <div class="touch-dpad">
                             <button data-touch-button="D_UP" aria-label="D-pad up">Up</button>
                             <button data-touch-button="D_LEFT" aria-label="D-pad left">Left</button>
@@ -131,7 +132,7 @@
                             </div>
                             </section>
                             
-                            <aside class="control-panel" id="controlPanel" aria-label="Emulator controls">
+                            <aside class="control-panel" id="controlPanel" hidden aria-label="Emulator controls">
                             <section class="panel-block game-block">
                             <div class="section-heading">
                             <h2>Game</h2>
@@ -394,7 +395,7 @@
                             </main>
                             </div>
                             
-                            <script type="module" src="./pc-start.js"></script>
+                            <script type="module" src="./pc-start.js?v=2"></script>
                             </body>
                             </html>
                             
