@@ -1,4 +1,4 @@
-﻿"""Run bounded Apple worker pressure profiles with durable host-side checkpoints."""
+"""Run bounded Apple worker pressure profiles with durable host-side checkpoints."""
 import argparse,json,pathlib,http.server,threading
 from playwright.sync_api import sync_playwright
 ROOT=pathlib.Path(__file__).resolve().parents[2]
@@ -21,7 +21,7 @@ def main():
     with trace.open('a',encoding='utf8') as f:f.write(json.dumps(v)+'\n')
     print('PRESSURE '+json.dumps(v),flush=True)
    page.expose_binding('pcCapture',capture)
-   try:result=page.evaluate('''({source,mode,rounds})=>new Promise((resolve,reject)=>{const worker=new Worker(URL.createObjectURL(new Blob([source],{type:'text/javascript'})));worker.onmessage=e=>{pcCapture(e.data);if(e.data.type==='done'||e.data.type==='error'){worker.terminate();resolve(e.data)}};worker.onerror=e=>resolve({type:'error',data:e.message});worker.postMessage({mode,rounds});setTimeout(()=>{worker.terminate();resolve({type:'timeout'})},180000)})''',{'source':source,'mode':a.mode,'rounds':a.rounds})
+   try:result=page.evaluate('''({source,mode,rounds})=>new Promise((resolve,reject)=>{const worker=new Worker(URL.createObjectURL(new Blob([source],{type:'text/javascript'})));worker.onmessage=e=>{pcCapture(e.data);if(e.data.type==='done'||e.data.type==='error'){worker.terminate();resolve(e.data)}};worker.onerror=e=>resolve({type:'error',data:e.message});worker.postMessage({mode,rounds});setTimeout(()=>{worker.terminate();resolve({type:'timeout'})},360000)})''',{'source':source,'mode':a.mode,'rounds':a.rounds})
    except Exception as e:result={'type':'exception','data':str(e)}
    b.close()
  finally:server.shutdown();server.server_close();out.write_text(json.dumps(result,indent=2));print('FINAL '+json.dumps(result),flush=True)

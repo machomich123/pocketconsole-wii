@@ -1,4 +1,4 @@
-﻿"""Measure real macOS process footprint, not estimated GPU descriptor sizes."""
+"""Measure real macOS process footprint, not estimated GPU descriptor sizes."""
 import json, pathlib, subprocess, threading, time, sys
 ROOT=pathlib.Path(__file__).resolve().parent
 subprocess.run(['clang','-O2',str(ROOT/'pc_footprint.c'),'-o','/tmp/pc-footprint'],check=True)
@@ -10,7 +10,7 @@ def sample():
 summaries=[]
 for mode in ['baseline','viewless','tinycache']:
  records=[];start=time.monotonic();log=pathlib.Path('footprint-'+mode+'.jsonl')
- proc=subprocess.Popen([sys.executable,str(ROOT/'apple_pressure_lab.py'),'--mode',mode,'--rounds','3'])
+ proc=subprocess.Popen([sys.executable,str(ROOT/'apple_pressure_lab.py'),'--mode',mode,'--rounds','1'])
  with log.open('w') as f:
   while proc.poll() is None:
    try:

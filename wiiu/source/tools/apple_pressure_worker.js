@@ -1,4 +1,4 @@
-﻿// Synthetic operation replay based on V27 counters; no game bytes or shaders.
+// Synthetic operation replay based on V27 counters; no game bytes or shaders.
 // Runs in a dedicated worker with shared WASM memory and real GPU submissions.
 async function pcPressureLab({mode,rounds=2}){
  const report=(type,data)=>postMessage({type,data});
@@ -21,6 +21,21 @@ async function pcPressureLab({mode,rounds=2}){
  for(let i=0;i<1396;i++){const temporary=i<899;const dim=temporary?128:156;const t=d.createTexture({size:[dim,dim,1],format:'rgba8unorm',usage:23});const v=t.createView();if(temporary){t.destroy();warmDestroyed++;}else{pinned.push(t);warmViews.push(v);}}
  // Warm the pinned render targets; do not count deferred allocation as committed memory.
  let enc=d.createCommandEncoder();for(const v of warmViews){const pass=enc.beginRenderPass({colorAttachments:[{view:v,loadOp:'clear',storeOp:'store',clearValue:[0.2,0.3,0.4,1]}]});pass.end();}d.queue.submit([enc.finish()]);submits++;await d.queue.onSubmittedWorkDone();
+ // Match the 5,050 queue submissions and roughly 252k draws before the V27
+ // crash. Reuse long-lived attachments, plus rotating ones, with bounded in-flight work.
+ const warmMod=d.createShaderModule({code:`@vertex fn v(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);}@fragment fn f()->@location(0) vec4f{return vec4f(0.2,0.4,0.6,1);}`});
+ const warmPipe=await d.createRenderPipelineAsync({layout:'auto',vertex:{module:warmMod,entryPoint:'v'},fragment:{module:warmMod,entryPoint:'f',targets:[{format:'rgba8unorm'}]}});
+ const warmStart=performance.now();let warmDraws=0;
+ for(let n=0;n<5050;n++){
+  const e=d.createCommandEncoder();for(let j=0;j<25;j++){
+   const index=j<17?j:17+(n*8+j-17)%(warmViews.length-17);
+   const p=e.beginRenderPass({colorAttachments:[{view:warmViews[index],loadOp:'load',storeOp:'store'}]});p.setPipeline(warmPipe);p.setScissorRect(0,0,1,1);p.draw(3);p.draw(3);p.end();warmDraws+=2;
+  }
+  d.queue.submit([e.finish()]);submits++;
+  if(n%64===63)await d.queue.onSubmittedWorkDone();
+  if(n%500===499)report('warm-progress',{mode,submits:n+1,draws:warmDraws,elapsed:performance.now()-warmStart,errors:errors.length});
+ }
+ await d.queue.onSubmittedWorkDone();report('warm-replay',{mode,submits:5050,draws:warmDraws,elapsed:performance.now()-warmStart,errors:errors.length});
  report('warm',{mode,wasmReserved:heap.length,wasmTouched:158*1048576,gpuBufferBytes:gpuBuffers.reduce((n,b)=>n+b.size,0),textures:nativeTex,bytes,warmDestroyed,pipelines:pipes.length,features});
  const result=[];let retainedGroups=[];const layouts=new Map();for(const dim of ['2d','2d-array'])layouts.set(dim,d.createBindGroupLayout({entries:[{binding:0,visibility:2,texture:{sampleType:'float',viewDimension:dim}}]}));
  const packed=((13<<6)|((14<<6)<<11)|((15<<5)<<22))>>>0;
