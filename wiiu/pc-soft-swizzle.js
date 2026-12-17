@@ -88,7 +88,41 @@ function pcInstallSwizzle(device){
   return keys;
  }
  const shaderCreate=device.createShaderModule.bind(device);
- wrap(device,"createShaderModule",function(orig,[desc]){const mod=orig.call(this,desc);modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map()});return mod;});
+ const lean=!!Module["pcLeanShaders"];
+ const trace=!!Module["pcShaderTrace"];
+ let nativeCreated=0,logicalCreated=0;
+ // Do not allocate a native WebGPU shader for unused base or swizzle variants.
+ // Keep only a bounded LRU of materialized modules on the JS side.
+ const nativeCache=new Map(),limit=8;
+ const hash=code=>{let h=2166136261;for(let i=0;i<code.length;i++)h=Math.imul(h^code.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,"0");};
+ function makeShader(desc){
+  const mod=lean?{}:shaderCreate(desc);
+  modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map(),hash:hash(desc.code)});
+  logicalCreated++;return mod;
+ }
+ function nativeModule(mod){
+  if(!lean||!mod)return mod;
+  const info=modules.get(mod);if(!info)return mod;
+  if(nativeCache.has(mod)){const v=nativeCache.get(mod);nativeCache.delete(mod);nativeCache.set(mod,v);return v;}
+  const v=shaderCreate(info.desc);nativeCreated++;
+  nativeCache.set(mod,v);
+  if(nativeCache.size>limit)nativeCache.delete(nativeCache.keys().next().value);
+  return v;
+ }
+ function nativeDesc(d){
+  if(!lean)return d;
+  const n={...d,vertex:{...d.vertex,module:nativeModule(d.vertex.module)}};
+  if(d.fragment)n.fragment={...d.fragment,module:nativeModule(d.fragment.module)};
+  return n;
+ }
+ function computeDesc(d){return lean?{...d,compute:{...d.compute,module:nativeModule(d.compute.module)}}:d;}
+ function signature(d){
+  const vs=modules.get(d.vertex?.module),fs=modules.get(d.fragment?.module);
+  return (vs?.hash||"unknown")+":"+(fs?.hash||"none")+" bytes="+(vs?.desc.code.length||0)+"/"+(fs?.desc.code.length||0);
+ }
+ wrap(device,"createShaderModule",function(orig,[desc]){return makeShader(desc);});
+ for(const n of ["createComputePipeline","createComputePipelineAsync"])wrap(device,n,function(orig,[d]){return orig.call(this,computeDesc(d));});
+ if(lean)log("lean native shader cache limit="+limit);
  const pipelineCreate=device.createRenderPipeline.bind(device);
  const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
  let deferred=0,compiled=0,compiling=0;
@@ -119,14 +153,16 @@ function pcInstallSwizzle(device){
   const id=++compiling;
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
-  const p=pipelineCreate(desc);compiled++;
+  if(trace)log("native begin "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
+  const p=pipelineCreate(nativeDesc(desc));compiled++;
+  if(trace)log("native end "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
   if(id<=5||id%10===0)log("compile end "+id+" deferred="+deferred+" compiled="+compiled);
   return p;
  }
- wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,desc),desc);});
+ wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,nativeDesc(desc)),desc);});
  wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
   const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
-   return orig.call(this,desc).then(p=>remember(p,desc));};
+   return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc));};
   return paced?pace().then(make):Promise.resolve(make());
  });
  function shaderVariant(mod,map,key){
@@ -136,7 +172,7 @@ function pcInstallSwizzle(device){
   if(info.variants.has(key))return info.variants.get(key);
   const code=pcRewriteSwizzle(info.desc.code,map);
   if(code===info.desc.code)return mod;
-  const variant=shaderCreate({...info.desc,code});
+  const variant=makeShader({...info.desc,code});
   if(info.variants.size>=16)info.variants.delete(info.variants.keys().next().value);
   info.variants.set(key,variant);rewrites++;
   return variant;
@@ -160,7 +196,7 @@ function pcInstallSwizzle(device){
      const changed=vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module);
      if(changed||meta.defer){
       const actual={...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined};
-      desired=lazy?compile(actual):pipelineCreate(actual);
+      desired=lazy?compile(actual):pipelineCreate(nativeDesc(actual));
       if(changed){variants++;
        if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
       }

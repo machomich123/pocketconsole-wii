@@ -4,6 +4,8 @@ function pcGpuTelemetry(device){
  let last=performance.now(), pending=false, stopped=false, lastSnapshot=null;
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const wrap=(obj,name,after)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){const result=orig.apply(this,args);try{after(result,args[0]);}catch{}return result;}})}catch{}};
+ const trace=!!Module["pcShaderTrace"];
+ const burst=()=>{if(trace)emit("gpuBurst",{...counters,fencePending:pending});};
  const bytes=d=>{
   const s=d.size, w=Number(s.width??s[0]??1),h=Number(s.height??s[1]??1),z=Number(s.depthOrArrayLayers??s[2]??1);
   const format=String(d.format||"");let block=1,bpp=4;
@@ -12,8 +14,8 @@ function pcGpuTelemetry(device){
   let total=0;for(let i=0;i<(d.mipLevelCount||1);i++)total+=Math.ceil(Math.max(1,w>>i)/block)*Math.ceil(Math.max(1,h>>i)/block)*(d.dimension==="3d"?Math.max(1,z>>i):z)*bpp*(d.sampleCount||1);
   return total;
  };
- wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});});
- wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;}});wrap(resource,"createView",()=>{counters.viewsCreated++;});});
+ wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});burst();});
+ wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;}});wrap(resource,"createView",()=>{counters.viewsCreated++;});if(counters.texturesCreated%32===0)burst();});
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
   lastSnapshot={...counters,fencePending:pending};emit("gpuActivity",lastSnapshot);
