@@ -1061,6 +1061,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   module = await CemuModule({
     pcPoolSize: window.pcPoolSize,
     pcFixedMemory: window.pcFixedMemory,
+    pcStagedMemory: window.pcStagedMemory,
     pcStage: window.pcRecord,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + p, location.href).href,
