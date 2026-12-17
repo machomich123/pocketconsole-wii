@@ -1004,7 +1004,7 @@ async function launchGame(g) {
     gameProfile: gp,
     subPath: g.base.e.subPath || "",
     extraTitles,
-  }); } catch(e) { document.querySelector("#pcCompat").hidden=false;document.querySelector("#pcCompat").classList.add("bad");document.querySelector("#pcCompat").textContent="Launch failed: "+(e.message||String(e)); log("Launch failed: "+e); }
+  }); } catch(e) { document.querySelector("#pcCompat").hidden=false;document.querySelector("#pcCompat").classList.add("bad");window.pcRecord?.("Launch failed: "+(e.message||String(e)));document.querySelector("#pcCompat").textContent="Launch failed: "+(e.message||String(e)); log("Launch failed: "+e); }
 }
 
 async function startEmulator(path, gameUrl, info = {}) {
@@ -1060,6 +1060,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRecord?.("Initializing Cemu runtime");
   module = await CemuModule({
     pcPoolSize: window.pcPoolSize,
+    pcFixedMemory: window.pcFixedMemory,
     pcStage: window.pcRecord,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + p, location.href).href,
