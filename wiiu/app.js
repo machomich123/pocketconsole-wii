@@ -657,7 +657,7 @@ function handleOutput(line) {
   if(line.includes("[WebGPU] mem:"))window.pcMemorySample?.(line);
 
   if(/\[PCGPU\]|\[WebGPU\].*error/i.test(line)){
-    if(pcGpuErrors.has(line)||pcGpuErrors.size>=20)return;
+    if(pcGpuErrors.has(line)|| (pcGpuErrors.size>=20&&!/device lost|out of memory|fatal/i.test(line)))return;
     pcGpuErrors.add(line);
     window.pcGpuLog?.(line);
     if(/\[PCGPU\]/.test(line))return;
@@ -1029,7 +1029,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcSetGameName?.(info.name||"game");
   window.pcFirstFrame=false;window.pcFirstDraw=false;
   window.pcRecord?.("Play pressed");
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!!settings.jit,asyncCompile:!!settings.asyncCompile,controllerType:settings.controllerType??null,drawdoneSync:!!settings.drawdoneSync});
+
   const gp = info.gameProfile || null;
   if (gp?.startWithPadView) { settings.onlyGamepad = true; settings.padView=true; }
 
@@ -1097,6 +1097,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
 
   const noJit = !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile")});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1114,6 +1115,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcWorkerDiag: window.pcWorkerDiag,
     pcGpuTrace: query.has("gputrace"),
     pcAlignmentTest: query.has("aligntest"),
+    pcMobileLimits: query.has("mobilelimits"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
     locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? "cemu_web-compact.wasm" : p), location.href).href,

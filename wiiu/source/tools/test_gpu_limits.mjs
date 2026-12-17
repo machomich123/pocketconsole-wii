@@ -1,0 +1,12 @@
+import fs from "node:fs";import vm from "node:vm";import assert from "node:assert/strict";
+const c=vm.createContext({});vm.runInContext(fs.readFileSync(new URL("../../pc-replay-limits.js",import.meta.url),"utf8"),c);
+const u="maxDynamicUniformBuffersPerPipelineLayout",s="maxDynamicStorageBuffersPerPipelineLayout";
+assert.equal(c.pcEffectiveLimit(u,65535,null,true),10);
+assert.equal(c.pcEffectiveLimit(s,65535,null,true),8);
+assert.equal(c.pcEffectiveLimit(u,8,null,true),8);
+assert.equal(c.pcEffectiveLimit(u,65535,null,false),65535);
+assert.equal(c.pcEffectiveLimit("minUniformBufferOffsetAlignment",256,{limits:{minUniformBufferOffsetAlignment:32}},false),256);
+assert.equal(c.pcEffectiveLimit("maxTextureDimension2D",16384,{limits:{maxTextureDimension2D:8192}},false),8192);
+const r=c.pcConstrainRequestedLimits({[u]:10,[s]:8,maxSampledTexturesPerShaderStage:32},{[u]:10,[s]:8,maxSampledTexturesPerShaderStage:48},{[u]:65535,[s]:65535,maxSampledTexturesPerShaderStage:32,maxBindGroups:4});
+assert.equal(r[u],10);assert.equal(r[s],8);assert.equal(r.maxSampledTexturesPerShaderStage,32);assert.ok(!("maxBindGroups" in r));
+console.log("PASS actual Apple quota values, lower host limit, unchanged baseline, feature intersection, and safe device request");

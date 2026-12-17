@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -22,8 +22,13 @@ def load_report(path):
 def replay(args):
  run=load_report(args.report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"17"})
+ cfg.update({"nonet":"","v":"18"})
  if args.raceprofile:cfg["raceprofile"]=""
+ if args.no_raceprofile:cfg.pop("raceprofile",None)
+ if args.mobilelimits:cfg["mobilelimits"]=""
+ if args.native_swizzle:
+  # An A/B control on the host, not a claim that iPhone supports this feature.
+  dev=dict(dev);gpu=dict(dev.get("gpu") or {});gpu["features"]=sorted(set(gpu.get("features",[]))|{"texture-component-swizzle"});dev["gpu"]=gpu
  size={"width":max(320,min(1920,int(scr.get("viewportWidth",430)))),"height":max(320,min(1600,int(scr.get("viewportHeight",932))))}
  args.out.mkdir(parents=True,exist_ok=True)
  server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
@@ -35,7 +40,10 @@ def replay(args):
    b=p.chromium.launch(executable_path=str(args.chrome) if args.chrome else None,headless=True,args=["--enable-unsafe-webgpu","--disable-background-timer-throttling","--disable-renderer-backgrounding"])
    try:
     ctx=b.new_context(viewport=size,has_touch=True,is_mobile=True,device_scale_factor=max(1,min(4,float(scr.get("dpr",1)))),user_agent=dev.get("browser") or None)
-    ctx.add_init_script("window.__pcReplayProfile="+json.dumps(dev.get("gpu") or None)+";")
+    gpu=dict(dev.get("gpu") or {})
+    gpu["deviceLimits"]=dev.get("gpuDevice",{}).get("limits",{})
+    ctx.add_init_script("window.__pcReplayProfile="+json.dumps(gpu)+";")
+    ctx.add_init_script("Object.defineProperty(Navigator.prototype,'hardwareConcurrency',{get:()=>"+str(max(1,min(64,int(dev.get("cores",4)))))+"});")
     page=ctx.new_page()
     page.on("pageerror",lambda e:errors.append(str(e)))
     page.on("crash",lambda:errors.append("Browser tab crashed"))
@@ -70,12 +78,19 @@ def replay(args):
       held.pop(key,None);typ="touchMove" if held else "touchEnd"
      cdp.send("Input.dispatchTouchEvent",{"type":typ,"touchPoints":list(held.values())})
     if held:cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
-    page.wait_for_timeout(6000)
+    # Observe the original post-input window, including the reported loading failure.
+    recorded_end=max((int(e.get("ms",0)) for e in run.get("events",[])),default=0)
+    remaining=max(6,min(90,(recorded_end-offset)/1000-(time.monotonic()-start)+5))
+    page.wait_for_timeout(int(remaining*1000))
     page.screenshot(path=str(args.out/"replay.png"))
     actual=page.evaluate("window.pcRunReport()")
     (args.out/"report.json").write_text(json.dumps(actual,indent=2),encoding="utf8")
     (args.out/"errors.json").write_text(json.dumps(errors,indent=2),encoding="utf8")
-    print("Replay complete; inputs:",len(events),"errors:",errors,"stats:",page.evaluate("window.cemuStats"),flush=True)
+    target=dev.get("gpuDevice",{}).get("limits",{})
+    got=(actual.get("current") or {}).get("device",{}).get("gpuDevice",{}).get("limits",{})
+    diff={k:{"target":v,"actual":got.get(k)} for k,v in target.items() if got.get(k)!=v}
+    (args.out/"device-limit-differences.json").write_text(json.dumps(diff,indent=2),encoding="utf8")
+    print("Replay complete; inputs:",len(events),"errors:",errors,"stats:",page.evaluate("window.cemuStats"),"device limit differences:",len(diff),flush=True)
     if errors:raise RuntimeError("Replay encountered browser errors")
    except Exception:
     # Try to recover the last persisted report on a fresh page after renderer failure.
@@ -90,5 +105,5 @@ def replay(args):
  finally:server.shutdown();server.server_close()
 if __name__=="__main__":
  p=argparse.ArgumentParser(description=__doc__)
- p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true")
+ p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true")
  replay(p.parse_args())
