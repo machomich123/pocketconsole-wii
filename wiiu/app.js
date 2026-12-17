@@ -648,7 +648,7 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", syncWakeLock);
 
 function handleOutput(line) {
-  if(!window.pcFirstFrame&&/\[Cemu\]|\[CemuLog\]|\[DBG\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
+  if((!window.pcFirstDraw||/fatal|error|abort|device lost/i.test(line))&&/\[Cemu\]|\[CemuLog\]|\[DBG\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
   if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
     s.push(Math.round(performance.now() / 1000) + " " + line);
@@ -662,6 +662,9 @@ function handleOutput(line) {
     window.cemuStats = { fps: perf.fps, frames: perf.frames, draws: perf.draws, mhz: perf.mhz };
     updatePerf();
     if(perf.frames>0&&!window.pcFirstFrame){window.pcFirstFrame=true;window.pcRecord?.("First emulated frame");}
+    if(perf.draws>0&&perf.frames>0&&!window.pcFirstDraw){window.pcFirstDraw=true;window.pcRecord?.("First game draw submitted");}
+    let heap="unknown";try{heap=module?._cemu_web_get_mem_mb?.()??"unknown";}catch{}
+    window.pcLiveStats?.({...window.cemuStats,heap});
     return;
   }
   m = line.match(/jit funcs: (\d+) in (\d+) modules \((\d+) KB, (\d+) failed\)/);
@@ -1010,7 +1013,7 @@ async function launchGame(g) {
 async function startEmulator(path, gameUrl, info = {}) {
   if (running) return;
   window.pcSetGameName?.(info.name||"game");
-  window.pcFirstFrame=false;
+  window.pcFirstFrame=false;window.pcFirstDraw=false;
   window.pcRecord?.("Play pressed");
   const gp = info.gameProfile || null;
   if (gp?.startWithPadView) { settings.onlyGamepad = true; settings.padView=true; }

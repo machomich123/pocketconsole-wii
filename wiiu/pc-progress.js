@@ -18,6 +18,7 @@ export function progressFor(stage,target=2048){
  if(/mounted at \/game|game file mount/i.test(stage))return 84;
  if(/WebGPU.*(?:ready|initialized|adapter|device)/i.test(stage))return 89;
  if(/Run title|launching title|RPL link time|Loaded module/i.test(stage))return 94;
- if(/^First emulated frame/.test(stage))return 100;
+ if(/^First emulated frame/.test(stage))return 96;
+ if(/^First game draw submitted/.test(stage))return 100;
  return null;
 }
