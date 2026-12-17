@@ -1,4 +1,4 @@
-﻿name: Apple worker pressure regression
+﻿name: Apple physical memory regression
 on:
   push:
     branches: [gpu-lab-free-ci]
@@ -8,11 +8,7 @@ permissions:
 jobs:
   lab:
     runs-on: macos-26
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [baseline, viewless, tinycache]
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned WebKit
@@ -20,10 +16,12 @@ jobs:
           python3 -m venv /tmp/pc-probe
           /tmp/pc-probe/bin/pip install playwright==1.66.0
           /tmp/pc-probe/bin/playwright install webkit
-      - name: Worker pressure test
-        run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_pressure_lab.py --mode ${{ matrix.mode }} --rounds 3
+      - name: Compare actual WebKit physical footprints on same runner
+        run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_footprint_lab.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pressure-${{ matrix.mode }}
-          path: pressure-*.json*
+          name: apple-physical-footprints
+          path: |
+            pressure-*.json*
+            footprint-*.json*
