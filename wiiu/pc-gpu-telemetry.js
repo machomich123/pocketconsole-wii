@@ -1,6 +1,6 @@
 // Lightweight, approximate GPU resource telemetry. No readback, no texture data.
 function pcGpuTelemetry(device){
- const counters={buffersCreated:0,bufferBytesCreated:0,texturesCreated:0,textureBytesEstimated:0,pipelinesCreated:0,submits:0,lastFenceMs:null};
+ const counters={buffersCreated:0,bufferBytesCreated:0,texturesCreated:0,textureBytesEstimated:0,pipelinesCreated:0,largestBufferBytes:0,bufferCacheBytes:0,submits:0,lastFenceMs:null};
  let last=performance.now(), pending=false, stopped=false, lastSnapshot=null;
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const wrap=(obj,name,after)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,value:function(...args){const result=orig.apply(this,args);try{after(result,args[0]);}catch{}return result;}})}catch{}};
@@ -12,7 +12,7 @@ function pcGpuTelemetry(device){
   let total=0;for(let i=0;i<(d.mipLevelCount||1);i++)total+=Math.ceil(Math.max(1,w>>i)/block)*Math.ceil(Math.max(1,h>>i)/block)*(d.dimension==="3d"?Math.max(1,z>>i):z)*bpp*(d.sampleCount||1);
   return total;
  };
- wrap(device,"createBuffer",(_,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;});
+ wrap(device,"createBuffer",(_,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;});
  wrap(device,"createTexture",(_,d)=>{counters.texturesCreated++;counters.textureBytesEstimated+=bytes(d);});
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;

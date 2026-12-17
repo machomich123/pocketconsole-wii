@@ -1,0 +1,130 @@
+// Emulate component-swizzled sampled views without the optional WebGPU extension.
+// Cemu supplies the fully adjusted swizzle descriptor; no offsets or texture bytes are guessed.
+function pcRewriteSwizzle(code, mappings) {
+ const declarations=new Map(), helpers=new Map();
+ const decl=/((?:@\w+\s*\([^)]*\)\s*)+)var\s+([A-Za-z_]\w*)\s*:\s*(texture_[^;]+);/g;
+ for(const m of code.matchAll(decl)){
+  const g=m[1].match(/@group\s*\(\s*(\d+)\s*\)/),b=m[1].match(/@binding\s*\(\s*(\d+)\s*\)/);
+  if(!g||!b)continue;
+  const sw=mappings.get(g[1]+":"+b[1]);
+  if(!sw||sw==="rgba")continue;
+  const t=m[3].match(/<\s*(f32|i32|u32)\s*>/);
+  if(t&&!m[3].startsWith("texture_storage"))declarations.set(m[2],{sw,type:t[1]});
+ }
+ if(!declarations.size)return code;
+ function splitArgs(s){let a=[],n=0,start=0;for(let i=0;i<s.length;i++){if(s[i]==="("||s[i]==="[")n++;else if(s[i]===")"||s[i]==="]")n--;else if(s[i]===","&&n===0){a.push(s.slice(start,i));start=i+1}}a.push(s.slice(start));return a;}
+ const names=/\b(textureSample(?:Bias|Level|Grad|BaseClampToEdge)?|textureLoad|textureGather)\s*\(/g;
+ function transform(src){
+  let out="",end=0;const re=new RegExp(names.source,"g");let m;
+  while((m=re.exec(src))){
+   const start=m.index,open=re.lastIndex-1;let depth=1,i=open+1;
+   for(;i<src.length&&depth;i++){if(src[i]==="(")depth++;else if(src[i]===")")depth--;}
+   if(depth)break;
+   const args=splitArgs(src.slice(open+1,i-1)),gather=m[1]==="textureGather";
+   const index=gather?1:0,entry=declarations.get((args[index]||"").trim());
+   const transformed=args.map(transform);
+   let call=m[1]+"("+transformed.join(",")+")";
+   if(entry){const {sw,type}=entry;
+    if(gather){
+     const component=args[0].trim().match(/^([0-3])(?:[iu])?$/);
+     if(!component)throw Error("PC swizzle: nonconstant gather component");
+     const c=sw[Number(component[1])],idx="rgba".indexOf(c);
+     if(idx>=0){transformed[0]=String(idx);call=m[1]+"("+transformed.join(",")+")";}
+     else call="vec4<"+type+">("+type+"("+c+"))";
+    }else{
+     const helper="pc_swz_"+type+"_"+sw;
+     if(!helpers.has(helper)){
+      const comp=[...sw].map(c=>"rgba".includes(c)?"v."+"xyzw"["rgba".indexOf(c)]:type+"("+c+")");
+      helpers.set(helper,"fn "+helper+"(v: vec4<"+type+">) -> vec4<"+type+"> { return vec4<"+type+">("+comp.join(", ")+"); }");
+     }
+     call=helper+"("+call+")";
+    }
+   }
+   out+=src.slice(end,start)+call;end=i;re.lastIndex=i;
+  }
+  return out+src.slice(end);
+ }
+ const result=transform(code);
+ return helpers.size?result+"\n"+[...helpers.values()].join("\n")+"\n":result;
+}
+function pcInstallSwizzle(device){
+ const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
+ let variants=0,rewrites=0,lastReport=0;
+ const log=msg=>Module["print"]?.("[PCGPU] software swizzle "+msg);
+ function wrap(obj,name,fn){const orig=obj[name];if(typeof orig!=="function")return;Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){return fn.call(this,orig,args)}});}
+ function tagTexture(tex){
+  wrap(tex,"createView",function(orig,[desc]){
+   const sw=desc?.swizzle;
+   if(!sw)return orig.call(this,desc);
+   const clean={...desc};delete clean.swizzle;
+   const view=orig.call(this,clean);
+   if(/^[rgba01]{4}$/.test(sw)&&sw!=="rgba")views.set(view,sw);
+   return view;
+  });return tex;
+ }
+ wrap(device,"createTexture",function(orig,args){return tagTexture(orig.apply(this,args));});
+ wrap(device,"createBindGroup",function(orig,[desc]){
+  const group=orig.call(this,desc),map=[];
+  for(const e of desc.entries){const sw=views.get(e.resource);if(sw)map.push([e.binding,sw]);}
+  if(map.length)groups.set(group,map);
+  return group;
+ });
+ function bindingKeys(code){
+  const keys=new Set();
+  for(const m of code.matchAll(/((?:@\w+\s*\([^)]*\)\s*)+)var\s+[A-Za-z_]\w*\s*:\s*texture_[^;]+;/g)){
+   const g=m[1].match(/@group\s*\(\s*(\d+)\s*\)/),b=m[1].match(/@binding\s*\(\s*(\d+)\s*\)/);
+   if(g&&b)keys.add(g[1]+":"+b[1]);
+  }
+  return keys;
+ }
+ const shaderCreate=device.createShaderModule.bind(device);
+ wrap(device,"createShaderModule",function(orig,[desc]){const mod=orig.call(this,desc);modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map()});return mod;});
+ const pipelineCreate=device.createRenderPipeline.bind(device);
+ const remember=(p,desc)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]),variants:new Map()});return p;};
+ wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,desc),desc);});
+ wrap(device,"createRenderPipelineAsync",function(orig,[desc]){return orig.call(this,desc).then(p=>remember(p,desc));});
+ function shaderVariant(mod,map,key){
+  const info=modules.get(mod);if(!info)return mod;
+  key=[...map].filter(([k])=>info.keys.has(k)).sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
+  if(!key)return mod;
+  if(info.variants.has(key))return info.variants.get(key);
+  const code=pcRewriteSwizzle(info.desc.code,map);
+  if(code===info.desc.code)return mod;
+  const variant=shaderCreate({...info.desc,code});
+  if(info.variants.size>=16)info.variants.delete(info.variants.keys().next().value);
+  info.variants.set(key,variant);rewrites++;
+  return variant;
+ }
+ function tagPass(pass){
+  let current=null,active=null,dirty=true;
+  const bound=new Map(),setPipeline=pass.setPipeline.bind(pass);
+  wrap(pass,"setPipeline",function(orig,[p]){current=p;active=p;dirty=true;return orig.call(this,p);});
+  wrap(pass,"setBindGroup",function(orig,args){bound.set(args[0],args[1]);dirty=true;return orig.apply(this,args);});
+  function before(){
+   if(!dirty||!current)return;dirty=false;
+   const meta=pipelines.get(current);if(!meta)return;
+   const mapping=new Map();
+   for(const [g,bg] of bound)for(const [b,sw] of groups.get(bg)||[]){const k=g+":"+b;if(meta.keys.has(k))mapping.set(k,sw);}
+   let desired=current;
+   if(mapping.size){
+    const key=[...mapping].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
+    if(meta.variants.has(key))desired=meta.variants.get(key);
+    else{
+     const d=meta.desc,vs=shaderVariant(d.vertex.module,mapping,key),fs=d.fragment?shaderVariant(d.fragment.module,mapping,key):null;
+     if(vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module)){
+      desired=pipelineCreate({...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined});
+      variants++;
+      if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
+     }
+     if(meta.variants.size>=16)meta.variants.delete(meta.variants.keys().next().value);
+     meta.variants.set(key,desired);
+    }
+   }
+   if(desired!==active){setPipeline(desired);active=desired;}
+  }
+  for(const n of ["draw","drawIndexed","drawIndirect","drawIndexedIndirect"])wrap(pass,n,function(orig,args){before();return orig.apply(this,args);});
+  return pass;
+ }
+ wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
+ log("installed (native feature not requested)");
+}
