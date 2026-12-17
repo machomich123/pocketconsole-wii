@@ -1,0 +1,97 @@
+PlayAgain 0115: a plan from guest RAM (a Wii game: aot-ram.js, patch 0107) may hold up to 8 MiB of code,
+not the disc planner's 4 MiB (fork scripts only: src/aot-image.js, src/aot-ram.js, src/aot-optimizer.js).
+Mario Kart Wii has 5.7 MiB of code in four segments (0x80004000, 0x8050c000, 0x80600000, 0x80690000);
+under 4 MiB the 2 MiB segment at 0x80690000 had no plan and its code ran on the block JIT. With all
+four: 29,229 functions (was ~22,000), 291 region modules (217), planned in 0.84 s at the boot (0.77 s);
+in a race, regions run 95.8 % of the guest work that is not idle-skipped (about 74 % before) and the
+CPU thread returns to the dispatcher 1.3 million times per 10 s (13.6 million). The bound exists to keep
+discovery around a second on hostile input; a RAM plan is built once per game and kept. A RAM plan kept
+under the old bound is made again once (plan.ram.maxExecBytes).
+diff -ru a/src/aot-image.js b/src/aot-image.js
+--- a/src/aot-image.js	2026-12-10 23:34:32
++++ b/src/aot-image.js	2026-12-10 23:34:32
+@@ -7,10 +7,15 @@
+ // up to ~1 µs per executable word on an M4 Pro. Measured games have ~3 MiB of
+ // code; a disc above the bound gets no plan and runs on the JIT as today.
+ export const MAX_EXEC_BYTES = 4 << 20;
++// PlayAgain 0115: a plan from guest RAM (a Wii game, aot-ram.js) may hold
++// more: it is built once per game and kept. Mario Kart Wii has 5.7 MiB of
++// code in four segments; under 4 MiB its 2 MiB segment at 0x80690000 had no
++// plan and ran on the block JIT.
++export const RAM_MAX_EXEC_BYTES = 8 << 20;
+ export const MAX_IMAGE_BYTES = 24 << 20;
+ 
+ export class GuestImage {
+-  constructor(segments) {
++  constructor(segments, { maxExecBytes = MAX_EXEC_BYTES } = {}) {
+     this.segments = segments
+       .filter((s) => s.bytes.byteLength > 0)
+       .map((s) => ({
+@@ -29,7 +34,7 @@
+       total += s.end - s.start;
+       if (s.exec) execBytes += s.end - s.start;
+     }
+-    if (execBytes > MAX_EXEC_BYTES) throw new Error(`image: ${execBytes} bytes of code, more than ${MAX_EXEC_BYTES}`);
++    if (execBytes > maxExecBytes) throw new Error(`image: ${execBytes} bytes of code, more than ${maxExecBytes}`);
+     if (total > MAX_IMAGE_BYTES) throw new Error(`image: ${total} bytes, more than ${MAX_IMAGE_BYTES}`);
+     this.execSegments = this.segments.filter((s) => s.exec);
+   }
+diff -ru a/src/aot-optimizer.js b/src/aot-optimizer.js
+--- a/src/aot-optimizer.js	2026-12-10 23:34:32
++++ b/src/aot-optimizer.js	2026-12-10 23:34:32
+@@ -37,6 +37,7 @@
+ // launch, `maxAttempts` launches at most, then blacklisted. Attempts are kept
+ // in the plan store (loadAttempts/saveAttempts).
+ import { orderedRegions, validatePlan, ANALYZER_VERSION } from "./aot-plan.js";
++import { MAX_EXEC_BYTES, RAM_MAX_EXEC_BYTES } from "./aot-image.js";
+ import { assembleRegion, claimEntries, groupRegions, regionModuleKey } from "./aot-region-module.js";
+ 
+ export const PLAN_CACHE_DIR = "aot-plan";
+@@ -215,6 +216,9 @@
+     try {
+       plan = await this.planStore?.load(this.discKey);
+       if (plan && plan.analyzer !== ANALYZER_VERSION) plan = null;
++      // PlayAgain 0115: a plan from guest RAM kept under the old 4 MiB bound is
++      // made again (once) under the RAM bound, which takes the code it left out.
++      if (plan?.ram && (plan.ram.maxExecBytes ?? MAX_EXEC_BYTES) < RAM_MAX_EXEC_BYTES) plan = null;
+       if (plan) validatePlan(plan);
+     } catch {
+       plan = null; // a bad cached plan is rebuilt
+diff -ru a/src/aot-ram.js b/src/aot-ram.js
+--- a/src/aot-ram.js	2026-12-10 23:34:32
++++ b/src/aot-ram.js	2026-12-10 23:34:32
+@@ -11,7 +11,7 @@
+ // those segments that land in one of them (functions as the game calls
+ // them), walked on trial so a stray word costs nothing, then the blocks the
+ // local profile saw running.
+-import { GuestImage, MAX_EXEC_BYTES } from "./aot-image.js";
++import { GuestImage, RAM_MAX_EXEC_BYTES } from "./aot-image.js";
+ import { CONF_POINTER, CONF_PROFILE, discover } from "./aot-discovery.js";
+ import { buildPlan, fnv1a64Hex, planModule, regionHash, regionSha256 } from "./aot-plan.js";
+ import { encodeProfile, PROFILE_REAL_MODE } from "./aot-profile.js";
+@@ -78,7 +78,7 @@
+   return (op === 19 && x === 50) || op === 17;
+ }
+ 
+-export function planRam(ram, { profile = null, gameId = null, options = {}, maxExecBytes = MAX_EXEC_BYTES } = {}) {
++export function planRam(ram, { profile = null, gameId = null, options = {}, maxExecBytes = RAM_MAX_EXEC_BYTES } = {}) {
+   const view = new DataView(ram.buffer, ram.byteOffset, ram.byteLength);
+   const hot = [];
+   for (const b of profile?.blocks ?? []) if (!((b[3] ?? 0) & PROFILE_REAL_MODE)) hot.push((b[0] >>> 0) - RAM_BASE);
+@@ -96,7 +96,7 @@
+   }
+   const tail = Math.min(ram.byteLength, cursor + (2 << 20));
+   if (tail > cursor) segments.push({ start: RAM_BASE + cursor, bytes: ram.subarray(cursor, tail), exec: false, name: "data-tail" });
+-  const image = new GuestImage(segments);
++  const image = new GuestImage(segments, { maxExecBytes });
+   // Roots: bl targets inside the code.
+   const targets = new Map();
+   for (const [s, e] of code) {
+@@ -176,6 +176,6 @@
+     profileHash: profile ? fnv1a64Hex(encodeProfile(profile)) : null,
+     hintsHash: null
+   };
+-  plan.ram = { segments: code.map(([s, e]) => [RAM_BASE + s, RAM_BASE + e]), roots: targets.size, fallInto, modeChange, extended };
++  plan.ram = { segments: code.map(([s, e]) => [RAM_BASE + s, RAM_BASE + e]), roots: targets.size, fallInto, modeChange, extended, maxExecBytes };
+   return plan;
+ }

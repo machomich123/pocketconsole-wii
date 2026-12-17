@@ -1,0 +1,44 @@
+--- a/core/upstream/dolphin_web_core.cpp	2026-11-26 01:48:45
++++ b/core/upstream/dolphin_web_core.cpp	2026-11-26 01:48:57
+@@ -1309,10 +1309,16 @@
+ 
+ int SetCpuOverclock(float factor)
+ {
+-  if (s_runtime_initialized || factor < 0.01f || factor > 5.0f)
++  if (factor < 0.01f || factor > 5.0f)
+     return 0;
+ 
+   s_cpu_overclock = factor;
++  // PlayAgain 0111: a running game follows the change (CPU headroom given
++  // and taken back mid-game), as it follows the desktop's clock override;
++  // the timing picks it up on the CPU thread (CoreTimingManager::RefreshConfig).
++  // MAIN_OVERCLOCK_ENABLE is on since the boot.
++  if (s_runtime_initialized)
++    Config::SetBaseOrCurrent(Config::MAIN_OVERCLOCK, factor);
+   return 1;
+ }
+ 
+--- a/src/upstream-discio-worker.js	2026-11-26 01:48:45
++++ b/src/upstream-discio-worker.js	2026-11-26 01:48:57
+@@ -2354,6 +2354,8 @@
+     case "paSaveFiles":
+     case "paPutSaveFiles":
+     case "paSetSpeed":
++    // PlayAgain 0111: the console CPU's clock while a game runs.
++    case "paSetOverclock":
+       return handleSavesMessage(type, payload);
+     case "streamCapture":
+       if (!(payload?.writable instanceof WritableStream)) throw new Error("streamCapture needs a WritableStream");
+@@ -4987,6 +4989,12 @@
+       if (!api?.setEmulationSpeed) return { supported: false };
+       api.setEmulationSpeed(factor);
+       return { supported: true, factor };
++    }
++    case "paSetOverclock": {
++      // PlayAgain 0111: Dolphin's emulated CPU clock override, 1 the console's own.
++      const factor = Math.max(0.5, Math.min(3, Number(payload?.factor) || 1));
++      if (!api?.setCpuOverclock) return { supported: false };
++      return { supported: api.setCpuOverclock(factor) === 1, factor };
+     }
+     case "flushUserData":
+       return flushUserData();

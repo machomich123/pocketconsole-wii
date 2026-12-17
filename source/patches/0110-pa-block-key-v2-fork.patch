@@ -1,0 +1,38 @@
+PlayAgain 0110: the scripts name a compiled module as the core has named it since 0105.
+Tree: the fork (src/jit-cache-identity.js, src/upstream-discio-worker.js). 0105 made the core name a
+block module wasm-block-sha256-v2 (DolphinWeb_MakeWasmBlockCacheKey); the scripts went on expecting
+v1. Every compile request of the core was refused as a bad key, and every region the core asked for
+by its v2 name was missing from the module map kept under v1 names. So the CPU thread compiled
+every block and every region itself, on every launch, and no block was ever written to the block
+store. Measured in Wii Sports (Chrome, M4): before, 952 requests, all refused, 0 blocks stored;
+after, a second launch reads 732 blocks back at boot and compiles 26 more in its first 110 s.
+?blockbswap=0 (v1 names) is then the case the scripts refuse: a harness switch, compiled in place.
+
+--- a/src/jit-cache-identity.js
++++ b/src/jit-cache-identity.js
+@@ -1,6 +1,12 @@
+ // Persistent PPC->WASM cache identity. These domains are part of the storage
+ // contract: changing either requires an IndexedDB/prebuilt format migration.
+-export const JIT_CACHE_ENTRY_KEY_SCHEMA = "wasm-block-sha256-v1";
++// PlayAgain 0110: v2, the name the core gives a module since 0105
++// (DolphinWeb_MakeWasmBlockCacheKey; v1 only under ?blockbswap=0). With v1
++// here every compile request of the core was refused as a bad key, and every
++// region asked for by its v2 name was missing from the module map: the CPU
++// thread compiled every block and every region itself, on every launch, and
++// no block was ever stored.
++export const JIT_CACHE_ENTRY_KEY_SCHEMA = "wasm-block-sha256-v2";
+ export const JIT_CACHE_CORE_FINGERPRINT_SCHEMA = "dolphin-core-sha256-v1";
+ 
+ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+--- a/src/upstream-discio-worker.js
++++ b/src/upstream-discio-worker.js
+@@ -9478,7 +9478,8 @@ function queueAotRegionAfterBoot(module, region) {
+ // The CPU thread's module-map key for these bytes (DolphinWeb_MakeWasmBlockCacheKey).
+ async function regionBlockCacheKey(bytes) {
+   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+-  return "wasm-block-sha256-v1:" + Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
++  // PlayAgain 0110: under the core's own schema (v2 since 0105), not a literal v1.
++  return `${JIT_CACHE_ENTRY_KEY_SCHEMA}:` + Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+ }
+ // Hands a region module to the core's dispatcher (P4, patch 0075). With
+ // jitoffthread=1 the CPU thread asks for it with a compile request (answered

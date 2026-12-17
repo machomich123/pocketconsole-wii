@@ -1,0 +1,46 @@
+PlayAgain 0109: CREATE_BIND_GROUP blobs are freed when their bind group is destroyed.
+Tree: the fork (src/upstream-discio-worker.js). The producer (WebGPUCommandStream::PushCreateBindGroup)
+mallocs each blob and nothing freed it: about 8 MB a minute in Wii Sports, the 1536 MB heap full
+and the core aborted (OOM) after about 31 minutes (113,615 and 115,081 frames in two runs).
+
+--- a/src/upstream-discio-worker.js	2026-11-22 21:37:43
++++ b/src/upstream-discio-worker.js	2026-11-22 21:37:43
+@@ -11911,6 +11911,22 @@
+     }));
+   }
+   return webGpuObjects.nearestSamplers.get(id);
++}
++
++// PlayAgain 0109: the producer mallocs a CREATE_BIND_GROUP blob and nothing
++// freed it. A game that keeps making bind groups (Wii Sports: about 8 MB a
++// minute) filled the core's 1536 MB heap in half an hour and the core
++// aborted. The blob is kept while its bind group lives (a record may be read
++// again) and freed when the producer destroys the group.
++const paBindGroupBlobs = new Map();
++function paKeepBindGroupBlob(id, blobPtr) {
++  if (blobPtr && !paBindGroupBlobs.has(id)) paBindGroupBlobs.set(id, blobPtr);
++}
++function paFreeBindGroupBlob(id) {
++  const blobPtr = paBindGroupBlobs.get(id);
++  if (blobPtr === undefined) return;
++  paBindGroupBlobs.delete(id);
++  if (typeof moduleInstance?._free === "function") moduleInstance._free(blobPtr);
+ }
+ 
+ // Build a GPUBindGroup from a CREATE_BIND_GROUP blob against the fixed
+@@ -15294,6 +15310,7 @@
+           break;
+         }
+         case WGPU_CMD_OP_CREATE_BIND_GROUP:
++          paKeepBindGroupBlob(u32[recWord + 1], u32[recWord + 2]);
+           replayCreateBindGroup(u32[recWord + 1], u32[recWord + 2],
+                                 u32[recWord + 3]);
+           break;
+@@ -16848,6 +16865,7 @@
+               else if (tag === 2 && resource.view2dArray) webGpuObjects.bindGroupCache.forget(resource.view2dArray);
+             }
+             m.delete(id);
++            if (tag === 3) paFreeBindGroupBlob(id);
+             if (tag === 3) webGpuObjects.bindGroupSamplingMasks.delete(id);
+           }
+           break;

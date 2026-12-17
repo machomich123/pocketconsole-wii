@@ -1,0 +1,190 @@
+diff --git a/Source/Core/Common/DirectIOFile.cpp b/Source/Core/Common/DirectIOFile.cpp
+index bfe598dc48..b8aa896d01 100644
+--- a/Source/Core/Common/DirectIOFile.cpp
++++ b/Source/Core/Common/DirectIOFile.cpp
+@@ -32,8 +32,103 @@
+ 
+ #include "Common/Assert.h"
+ 
++#ifdef __EMSCRIPTEN__
++#include <algorithm>
++#include <climits>
++#include <cstdint>
++#include <cstring>
++#include <mutex>
++
++#include <emscripten.h>
++#include <emscripten/threading.h>
++#endif
++
+ namespace File
+ {
++#ifdef __EMSCRIPTEN__
++namespace
++{
++// PlayAgain 0117 (F84/F85): Dolphin's reads of a disc that plays while it downloads. Every file call
++// of an Emscripten thread is proxied to the runtime's main thread, the fork's worker that also drains
++// the WebGPU ring and presents the frames: a read waiting there on the network would stop the picture,
++// then the GPU thread, then the CPU thread. Instead the reading thread writes its request into this
++// channel, wakes the disc-read worker (public/cores/dolphin/src/pa-disc-stream-worker.js, which waits on
++// the state word with Atomics.waitAsync) and waits on the word itself: only that thread waits. The
++// worker serves the range from this device's disk or from Google Drive (lazy-disc.js), copies it into
++// the staging area and answers.
++//
++// Words (int32, the worker reads them at pa_disc_stream_channel()):
++//   0 state   0 idle, 1 a request is waiting, 2 answered
++//   1 result  bytes in the staging area, or -1 for a failed read
++//   2 length  bytes asked (at most PA_STAGING_BYTES)
++//   3 staging the staging area's address
++//   4 offset, low 32 bits   5 offset, high 32 bits
++//   6 serial  one more for every request (and for one given up): a late answer is dropped
++//   7 answered the serial of the last answer
++struct PaChannel
++{
++  int32_t state;
++  int32_t result;
++  uint32_t length;
++  uint32_t staging;
++  uint32_t offset_lo;
++  uint32_t offset_hi;
++  uint32_t serial;
++  uint32_t answered;
++};
++constexpr uint32_t PA_STAGING_BYTES = 1u << 20;
++// A worker that never answers (gone with its page): the read fails after this long.
++constexpr double PA_READ_TIMEOUT_MS = 60000.0;
++alignas(64) PaChannel s_pa_channel{};
++alignas(64) u8 s_pa_staging[PA_STAGING_BYTES];
++// One request at a time (the DVD thread, the CPU thread at boot, the main thread's mount).
++std::mutex s_pa_mutex;
++
++bool IsPaStreamPath(const std::string& path)
++{
++  return path.starts_with("/pa-stream/");
++}
++
++bool PaDiscStreamRead(u64 offset, u8* out_ptr, u64 size)
++{
++  std::lock_guard lock(s_pa_mutex);
++  u64 done = 0;
++  while (done < size)
++  {
++    const uint32_t n = uint32_t(std::min<u64>(size - done, PA_STAGING_BYTES));
++    const u64 at = offset + done;
++    s_pa_channel.staging = uint32_t(uintptr_t(s_pa_staging));
++    s_pa_channel.length = n;
++    s_pa_channel.offset_lo = uint32_t(at);
++    s_pa_channel.offset_hi = uint32_t(at >> 32);
++    __atomic_add_fetch(&s_pa_channel.serial, 1, __ATOMIC_SEQ_CST);
++    __atomic_store_n(&s_pa_channel.state, 1, __ATOMIC_SEQ_CST);
++    emscripten_futex_wake(&s_pa_channel.state, INT_MAX);
++    const double deadline = emscripten_get_now() + PA_READ_TIMEOUT_MS;
++    while (__atomic_load_n(&s_pa_channel.state, __ATOMIC_SEQ_CST) == 1)
++    {
++      const double left = deadline - emscripten_get_now();
++      if (left <= 0)
++      {
++        __atomic_add_fetch(&s_pa_channel.serial, 1, __ATOMIC_SEQ_CST);
++        __atomic_store_n(&s_pa_channel.state, 0, __ATOMIC_SEQ_CST);
++        return false;
++      }
++      emscripten_futex_wait(&s_pa_channel.state, 1, std::min(left, 1000.0));
++    }
++    const int32_t got = __atomic_load_n(&s_pa_channel.result, __ATOMIC_SEQ_CST);
++    if (got >= 0 && uint32_t(got) <= n)
++      std::memcpy(out_ptr + done, s_pa_staging, size_t(got));
++    __atomic_store_n(&s_pa_channel.state, 0, __ATOMIC_SEQ_CST);
++    if (got < 0 || uint32_t(got) != n)
++      return false;
++    done += n;
++  }
++  return true;
++}
++}  // namespace
++#endif
++
+ DirectIOFile::DirectIOFile() = default;
+ 
+ DirectIOFile::~DirectIOFile()
+@@ -155,6 +250,9 @@ bool DirectIOFile::Open(const std::string& path, AccessMode access_mode, OpenMod
+     flags |= O_CREAT;
+ 
+   m_fd = open(path.c_str(), flags, 0666);
++#ifdef __EMSCRIPTEN__
++  m_pa_stream = IsOpen() && access_mode == AccessMode::Read && IsPaStreamPath(path);
++#endif
+ 
+ #endif
+ 
+@@ -167,6 +265,9 @@ bool DirectIOFile::Close()
+     return false;
+ 
+   m_current_offset = 0;
++#ifdef __EMSCRIPTEN__
++  m_pa_stream = false;
++#endif
+ 
+ #if defined(_WIN32)
+   return CloseHandle(std::exchange(m_handle, INVALID_HANDLE_VALUE)) != 0;
+@@ -219,6 +320,10 @@ bool DirectIOFile::OffsetRead(u64 offset, u8* out_ptr, u64 size)
+ #if defined(_WIN32)
+   return OverlappedTransfer<ReadFile>(m_handle, offset, out_ptr, size);
+ #else
++#ifdef __EMSCRIPTEN__
++  if (m_pa_stream)
++    return PaDiscStreamRead(offset, out_ptr, size);
++#endif
+   return pread(m_fd, out_ptr, size, off_t(offset)) == ssize_t(size);
+ #endif
+ }
+@@ -290,6 +395,9 @@ void DirectIOFile::Swap(DirectIOFile& other)
+   std::swap(m_fd, other.m_fd);
+ #endif
+   std::swap(m_current_offset, other.m_current_offset);
++#ifdef __EMSCRIPTEN__
++  std::swap(m_pa_stream, other.m_pa_stream);
++#endif
+ }
+ 
+ DirectIOFile DirectIOFile::Duplicate() const
+@@ -313,6 +421,9 @@ DirectIOFile DirectIOFile::Duplicate() const
+   ASSERT(result.IsOpen());
+ 
+   result.m_current_offset = m_current_offset;
++#ifdef __EMSCRIPTEN__
++  result.m_pa_stream = m_pa_stream;
++#endif
+ 
+   return result;
+ }
+@@ -364,3 +475,12 @@ bool Delete(DirectIOFile& file, const std::string& filename)
+ }
+ 
+ }  // namespace File
++
++#ifdef __EMSCRIPTEN__
++// PlayAgain 0117: the channel's address, for the fork's worker to hand to the disc-read worker.
++extern "C" EMSCRIPTEN_KEEPALIVE uint32_t pa_disc_stream_channel()
++{
++  File::s_pa_channel.staging = uint32_t(uintptr_t(File::s_pa_staging));
++  return uint32_t(uintptr_t(&File::s_pa_channel));
++}
++#endif
+diff --git a/Source/Core/Common/DirectIOFile.h b/Source/Core/Common/DirectIOFile.h
+index 79a5e68a2c..f2776c674e 100644
+--- a/Source/Core/Common/DirectIOFile.h
++++ b/Source/Core/Common/DirectIOFile.h
+@@ -133,6 +133,13 @@ private:
+ #endif
+ 
+   u64 m_current_offset{};
++
++#ifdef __EMSCRIPTEN__
++  // PlayAgain 0117: a disc that plays while it downloads (a path under /pa-stream/, read-only): its
++  // reads go to the disc-read worker through a channel in the wasm memory, never through the file
++  // system (whose calls all run on the worker that draws the frames).
++  bool m_pa_stream{};
++#endif
+ };
+ 
+ // These take an open file handle to avoid failures from other processes trying to open our files.

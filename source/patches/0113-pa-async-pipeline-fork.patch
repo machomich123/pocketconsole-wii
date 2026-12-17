@@ -1,0 +1,174 @@
+PlayAgain 0113: a render pipeline the prewarm did not have ready is compiled off the replay
+(fork scripts only; opt-in, ?wgpuasyncpipe=1). Tree: the fork (src/core-host.js,
+src/upstream-worker-adapter.js, src/upstream-discio-worker.js).
+The replay created every pipeline first met in play with the synchronous createRenderPipeline;
+the GPU process compiles it on the sequence every later WebGPU call of the worker waits behind
+(Mario Kart: Double Dash, first race in a new profile, M4 under load: 200-460 ms stalls, a window
+at 37.9 fields). With the switch, such a pipeline is compiled with createRenderPipelineAsync and
+its draws are skipped until it is ready (Dolphin's own "asynchronous, skip drawing"); a pending
+pipeline is not counted as a missing resource. The wasm is unchanged; off unless asked.
+Measured (fresh Chrome profile per run, M4, load ~4, 90 s of the first race): sync 97.8 / 100 %
+of one-second windows at 59+ (lowest 55.8 / 59.9), async 100 / 100 % (lowest 59.1 / 59.0);
+about 130 pipelines compiled in the background, 100-210 pipeline switches skipped meanwhile.
+diff --git a/src/core-host.js b/src/core-host.js
+index e881195a..08030f15 100644
+--- a/src/core-host.js
++++ b/src/core-host.js
+@@ -305,6 +305,8 @@ export class EmulatorHost {
+       hardwareVideo: this.videoBackend === "WebGPU-Real"
+     });
+     this.wgpuPipelinePrewarm = requestedWgpuPipelinePrewarm(window.location.search);
++    // PlayAgain 0113: a pipeline not compiled ahead is compiled off the replay (?wgpuasyncpipe=1).
++    this.wgpuAsyncPipeline = new URLSearchParams(window.location.search).get("wgpuasyncpipe") === "1";
+     this.gpuCompletionDiagnostics = requestedGpuCompletionDiagnostics(window.location.search);
+     this.wgpuDirtyRangeProjection = requestedWgpuDirtyRangeProjection(window.location.search);
+     this.wgpuPassPackageProjection = requestedWgpuPassPackageProjection(
+@@ -635,6 +637,7 @@ export class EmulatorHost {
+             wgpuVisualCadence: this.wgpuVisualCadence,
+             wgpuSessionRecover: this.wgpuSessionRecover,
+             wgpuPipelinePrewarm: this.wgpuPipelinePrewarm,
++            wgpuAsyncPipeline: this.wgpuAsyncPipeline,
+             gpuCompletionDiagnostics: this.gpuCompletionDiagnostics,
+             wgpuDirtyRangeProjection: this.wgpuDirtyRangeProjection,
+             wgpuPassPackageProjection: this.wgpuPassPackageProjection,
+diff --git a/src/upstream-discio-worker.js b/src/upstream-discio-worker.js
+index 687ccd0e..158d0dba 100644
+--- a/src/upstream-discio-worker.js
++++ b/src/upstream-discio-worker.js
+@@ -891,6 +891,18 @@ function releaseWgpuReadback() {
+ // video=wgpu: pipelines seen in earlier sessions, compiled at boot
+ // (src/wgpu-pipeline-prewarm.js). null when off (?wgpuprewarm=0) or not wgpu.
+ let wgpuPipelinePrewarmEnabled = true;
++// PlayAgain 0113 (?wgpuasyncpipe=1): a game pipeline the prewarm did not have
++// ready is compiled with createRenderPipelineAsync instead of the synchronous
++// call every later WebGPU call of this worker waits behind (200-460 ms stalls
++// in a first race, Mario Kart: Double Dash, 2026-12-10). Until it is ready its
++// draws are skipped (Dolphin's own "asynchronous, skip drawing" choice): the
++// picture can miss an object for a few frames the first time it is drawn.
++let wgpuAsyncPipelineEnabled = false;
++const wgpuPipelinesPending = new Set();
++// The last resolvePipeline answered null only because its pipeline is still
++// compiling: not a missing resource.
++let wgpuLastPipelinePending = false;
++const wgpuAsyncPipelineStats = { started: 0, ready: 0, failed: 0, skippedSets: 0 };
+ let pipelinePrewarm = null;
+ // The loaded core's identity: a pipeline list belongs to one core build.
+ let coreBuildFingerprint = "";
+@@ -2337,6 +2349,7 @@ async function handleMessage(type, payload) {
+         wgpuVisualCadence: payload.wgpuVisualCadence,
+         wgpuSessionRecover: payload.wgpuSessionRecover,
+         wgpuPipelinePrewarm: payload.wgpuPipelinePrewarm,
++        wgpuAsyncPipeline: payload.wgpuAsyncPipeline,
+         wgpuPassPackageProjection: payload.wgpuPassPackageProjection,
+         wgpuUploadRunProjection: payload.wgpuUploadRunProjection,
+         wgpuUboComputeProjection: payload.wgpuUboComputeProjection,
+@@ -2677,7 +2690,8 @@ async function handleMessage(type, payload) {
+         count: harnessWgslCorpus?.size ?? 0
+       };
+     case "validationReadPipelinePrewarm":
+-      return pipelinePrewarm ? pipelinePrewarm.snapshot() : { enabled: false, why: !hardwareVideoBackend ? "not video=wgpu" : !wgpuPipelinePrewarmEnabled ? "wgpuprewarm=0" : "not started" };
++      if (pipelinePrewarm) return { ...pipelinePrewarm.snapshot(), asyncPipeline: { enabled: wgpuAsyncPipelineEnabled, pending: wgpuPipelinesPending.size, ...wgpuAsyncPipelineStats } };
++      return { enabled: false, why: !hardwareVideoBackend ? "not video=wgpu" : !wgpuPipelinePrewarmEnabled ? "wgpuprewarm=0" : "not started" };
+     case "validationReadDetTrace":
+       return readDetTrace(payload);
+     case "validationPaReplay":
+@@ -3126,6 +3140,7 @@ async function loadCore({
+   wgpuVisualCadence: requestedWgpuVisualCadence = false,
+   wgpuSessionRecover: requestedWgpuSessionRecover = false,
+   wgpuPipelinePrewarm: requestedWgpuPipelinePrewarm = true,
++  wgpuAsyncPipeline: requestedWgpuAsyncPipeline = false,
+   wgpuPassPackageProjection: requestedWgpuPassPackageProjection = false,
+   wgpuUploadRunProjection: requestedWgpuUploadRunProjection = false,
+   wgpuUboComputeProjection: requestedWgpuUboComputeProjection = false,
+@@ -3306,6 +3321,8 @@ async function loadCore({
+   destroyWgpuVisualCadenceResources();
+   hardwareVideoBackend = videoBackend === "WebGPU-Real";
+   wgpuPipelinePrewarmEnabled = requestedWgpuPipelinePrewarm !== false;
++  wgpuAsyncPipelineEnabled = requestedWgpuAsyncPipeline === true;
++  wgpuPipelinesPending.clear();
+   pipelinePrewarm?.stop();
+   pipelinePrewarm = null;
+   wgpuVisualCadenceEnabled = Boolean(requestedWgpuVisualCadence);
+@@ -15595,7 +15612,7 @@ function drainWebGpuCmdRingOnce(source = "presentation") {
+             }
+           } else {
+             webGpuExecStats.missPipe++;
+-            if (pass && !p) {
++            if (pass && !p && !wgpuLastPipelinePending) {
+               noteMissingResource("pipeline", pid);
+             }
+           }
+@@ -17527,8 +17544,15 @@ function resolvePipeline(pipelineId, colorFmt, depthFmt, dbg, revZ, samplingKey
+   // filtering layout cannot be reused for one whose bind group declares an
+   // unfilterable texture or a non-filtering sampler.
+   const key = `${pipelineId}|${colorFmt}|${depthFmt}|rz${keyRz}|s${samplingKey}`;
++  wgpuLastPipelinePending = false;
+   const cached = webGpuObjects.pipeVar.get(key);
+-  if (cached !== undefined) return cached;
++  if (cached !== undefined) {
++    if (cached === null && wgpuPipelinesPending.has(key)) {
++      wgpuLastPipelinePending = true;
++      wgpuAsyncPipelineStats.skippedSets += 1;
++    }
++    return cached;
++  }
+   if (!tpl) { webGpuObjects.pipeVar.set(key, null); return null; }
+   const d = Object.assign({}, tpl.desc);
+   // Build against the layout the bind group will actually be created with.
+@@ -17585,6 +17609,28 @@ function resolvePipeline(pipelineId, colorFmt, depthFmt, dbg, revZ, samplingKey
+     vsModule: webGpuObjects.shaders.get(tpl.vsId), fsModule: webGpuObjects.shaders.get(tpl.fsId)
+   }) ?? null;
+   const prewarmed = prewarmEntry ? pipelinePrewarm.take(prewarmEntry.key) : null;
++  if (wgpuAsyncPipelineEnabled && prewarmEntry && !prewarmed && typeof renderGpu.device.createRenderPipelineAsync === "function") {
++    const device = renderGpu.device;
++    webGpuObjects.pipeVar.set(key, null);
++    wgpuPipelinesPending.add(key);
++    wgpuLastPipelinePending = true;
++    wgpuAsyncPipelineStats.started += 1;
++    const createdAt = dropSampler?.running ? performance.now() : 0;
++    device.createRenderPipelineAsync(d).then((ready) => {
++      if (!wgpuPipelinesPending.delete(key) || renderGpu?.device !== device) return;
++      webGpuObjects.pipeVar.set(key, ready);
++      wgpuAsyncPipelineStats.ready += 1;
++      webGpuPcfg.ok += 1;
++      if (createdAt) { dropWgpu.pipelines += 1; dropWgpu.pipelineMs += performance.now() - createdAt; }
++      pipelinePrewarm?.record(prewarmEntry);
++    }, (error) => {
++      if (!wgpuPipelinesPending.delete(key)) return;
++      wgpuAsyncPipelineStats.failed += 1;
++      webGpuPcfg.fail += 1;
++      recordRendererError("validation", error?.message || error);
++    });
++    return null;
++  }
+   try {
+     renderGpu.device.pushErrorScope("validation");
+     const createdAt = dropSampler?.running && !prewarmed ? performance.now() : 0;
+diff --git a/src/upstream-worker-adapter.js b/src/upstream-worker-adapter.js
+index dcf1ca82..03a80d04 100644
+--- a/src/upstream-worker-adapter.js
++++ b/src/upstream-worker-adapter.js
+@@ -193,6 +193,7 @@ export class UpstreamWorkerAdapter {
+     wgpuVisualCadence = false,
+     wgpuSessionRecover = false,
+     wgpuPipelinePrewarm = true,
++    wgpuAsyncPipeline = false,
+     gpuCompletionDiagnostics = false,
+     wgpuDirtyRangeProjection = false,
+     wgpuPassPackageProjection = false,
+@@ -353,6 +354,7 @@ export class UpstreamWorkerAdapter {
+     // ?wgpurecover=1: the worker pauses the core as soon as the device is lost.
+     this.wgpuSessionRecover = Boolean(wgpuSessionRecover);
+     this.wgpuPipelinePrewarm = wgpuPipelinePrewarm !== false;
++    this.wgpuAsyncPipeline = wgpuAsyncPipeline === true;
+     this.gpuCompletionDiagnostics = Boolean(gpuCompletionDiagnostics);
+     this.wgpuDirtyRangeProjection = Boolean(wgpuDirtyRangeProjection);
+     this.wgpuPassPackageProjection = Boolean(wgpuPassPackageProjection);
+@@ -619,6 +621,7 @@ export class UpstreamWorkerAdapter {
+       wgpuVisualCadence: this.wgpuVisualCadence,
+       wgpuSessionRecover: this.wgpuSessionRecover,
+       wgpuPipelinePrewarm: this.wgpuPipelinePrewarm,
++      wgpuAsyncPipeline: this.wgpuAsyncPipeline,
+       gpuCompletionDiagnostics: this.gpuCompletionDiagnostics,
+       wgpuDirtyRangeProjection: this.wgpuDirtyRangeProjection,
+       wgpuPassPackageProjection: this.wgpuPassPackageProjection,

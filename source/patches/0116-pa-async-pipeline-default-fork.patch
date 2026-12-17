@@ -1,0 +1,24 @@
+PlayAgain 0116: patch 0113's background compile of a render pipeline is on by default
+(fork scripts only; ?wgpuasyncpipe=0 turns it off). Tree: the fork (src/core-host.js).
+A pipeline the prewarm did not have ready is compiled with createRenderPipelineAsync and its
+draws are skipped until it is ready, in every game, unless the frame's address says
+wgpuasyncpipe=0 (PlayAgain's page passes that only in debug mode). The wasm is unchanged.
+Measured (M4, Chrome, Mario Kart: Double Dash, first race in a fresh profile, 2026-12-10):
+calm Mac, 5 interleaved pairs, both ways 95-100 % of one-second windows at 59+ and no stall
+either way; screenshots of the race start at matching moments identical. Loaded Mac (one run
+each): 200-460 ms stalls without, none with. Founder's choice, 2026-12-11.
+diff --git a/src/core-host.js b/src/core-host.js
+index 08030f1..ca52c5e 100644
+--- a/src/core-host.js
++++ b/src/core-host.js
+@@ -305,8 +305,8 @@ export class EmulatorHost {
+       hardwareVideo: this.videoBackend === "WebGPU-Real"
+     });
+     this.wgpuPipelinePrewarm = requestedWgpuPipelinePrewarm(window.location.search);
+-    // PlayAgain 0113: a pipeline not compiled ahead is compiled off the replay (?wgpuasyncpipe=1).
+-    this.wgpuAsyncPipeline = new URLSearchParams(window.location.search).get("wgpuasyncpipe") === "1";
++    // PlayAgain 0113/0116: a pipeline not compiled ahead is compiled off the replay; on unless ?wgpuasyncpipe=0.
++    this.wgpuAsyncPipeline = new URLSearchParams(window.location.search).get("wgpuasyncpipe") !== "0";
+     this.gpuCompletionDiagnostics = requestedGpuCompletionDiagnostics(window.location.search);
+     this.wgpuDirtyRangeProjection = requestedWgpuDirtyRangeProjection(window.location.search);
+     this.wgpuPassPackageProjection = requestedWgpuPassPackageProjection(

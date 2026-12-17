@@ -1,0 +1,642 @@
+diff --git a/src/app.js b/src/app.js
+index 6750e9b..1bd3be9 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -744,6 +744,9 @@ function wireScreenFit() {
+ }
+ 
+ function wireFileMounting() {
++  // PlayAgain 0117: a disc that plays while it downloads is mounted as a descriptor, not a File
++  // (src/pa-disc-stream.js); the same road as a picked file from here on.
++  window.__paMountDisc = (descriptor) => mountFile(descriptor);
+   elements.romInput.addEventListener("change", async (event) => {
+     const [file] = event.target.files;
+     if (file) {
+diff --git a/src/pa-disc-stream-worker.js b/src/pa-disc-stream-worker.js
+new file mode 100644
+index 0000000..af4aa64
+--- /dev/null
++++ b/src/pa-disc-stream-worker.js
+@@ -0,0 +1,368 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++//
++// PlayAgain 0117: a GameCube or Wii disc that plays while it downloads (F84/F85, 2026-12-12).
++//
++// The fork's main worker (upstream-discio-worker.js) starts this worker for a disc that streams. Dolphin's
++// threads read the disc through File::IOFile, which the core patch sends, for a path under /pa-stream/,
++// to a channel in the wasm memory every thread shares (Common/IOFile.cpp, PaDiscStream): the reading thread
++// writes its request, wakes this worker and waits on the channel word alone. This worker serves it from
++// PlayAgain's lazy disc (/cores/pcsx-rearmed/lazy-disc.js, the PlayStation's, PSP's and PS2's): the bytes
++// from this device's disk when they are there, else from Google Drive with a synchronous Range request,
++// while the rest of the file comes down in order behind the game into the ROM cache. The main worker, which
++// draws every frame, never waits on the network.
++//
++// Channel (Int32 words at `channel`, little-endian, see IOFile.cpp):
++//   0 state   0 idle, 1 a request is waiting, 2 answered
++//   1 result  bytes copied into the staging area, or -1 for a failed read
++//   2 length  bytes asked (at most the staging area's size)
++//   3 staging the staging area's address
++//   4 offLo   5 offHi  the file offset
++//   6 serial  bumped by the core for every request; an answer carries the one it served
++//   7 answered the serial of the last answer
++// Events go to the PlayAgain adapter on BroadcastChannel `pa-disc-stream:<nonce>`; a fresh run grant and a
++// close come back the same way.
++"use strict";
++
++const ST = 0, RESULT = 1, LENGTH = 2, STAGING = 3, OFF_LO = 4, OFF_HI = 5, SERIAL = 6, ANSWERED = 7;
++/** A disc this device cannot keep is read in place: the 96 MB read last stay in memory. */
++const MEMORY_CHUNKS = 96;
++/** lazy-disc.js's MISS_RUN: a read that misses fetches this many chunks at most in one request. */
++const MISS_RUN = 4;
++
++let words = null;
++let memory = null;
++let channel = 0;
++let disc = null;
++let store = null;
++let net = null;
++let reader = null;
++let events = null;
++let closed = false;
++let fill = null;
++let chunkBytes = 0;
++let discSize = 0;
++/**
++ * Which chunks are on this device, mirrored from the store's marks (null where the store keeps none: a
++ * device that cannot keep the disc), so a read that misses is known before lazy-disc's own read runs.
++ */
++let held = null;
++/** Bytes fetched ahead of lazy-disc's synchronous read, by the range it will ask (`from-to`). */
++const prefetched = new Map();
++/** A miss being fetched here: lazy-disc's own waits inside it are not told again. */
++let missing = false;
++const stats = { reads: 0, bytes: 0, misses: 0, waitMs: 0, maxWaitMs: 0 };
++
++/**
++ * The background fill's request, paused while a read of the game's waits on the network: one link,
++ * and the game's read is the one the picture waits for (20.8 Mbit/s, Mario Kart: Double Dash: a 4 MB
++ * read took ~2.9 s beside the fill). The fill's stream stops (its request aborted) and goes on from the
++ * byte it had got to once the read is served; lazy-disc's own fill never sees the break.
++ */
++/** What the worker did, for a test page listening on the stream's channel (a few events a minute). */
++function trace(what) {
++  post({ type: "trace", what, at: Math.round(performance.now()) });
++}
++
++function pausableStream(fetchStream) {
++  let inner = null;
++  let paused = false;
++  let resumed = Promise.resolve();
++  let wake = () => {};
++  function pause() {
++    if (paused) return;
++    paused = true;
++    resumed = new Promise((resolve) => (wake = resolve));
++    if (inner) {
++      // Marked: the request ends because of a pause, not because it failed (the fill may resume before it notices).
++      inner.byPause = true;
++      inner.abort();
++    }
++  }
++  function resume() {
++    if (!paused) return;
++    paused = false;
++    wake();
++  }
++  async function* stream(from, to, signal) {
++    let at = from;
++    while (at < to) {
++      if (signal?.aborted) return;
++      if (paused) await resumed;
++      const controller = new AbortController();
++      inner = controller;
++      trace(`fill request ${at}-${to}`);
++      const onOuter = () => controller.abort();
++      signal?.addEventListener("abort", onOuter, { once: true });
++      try {
++        for await (const piece of fetchStream(at, to, controller.signal)) {
++          at += piece.length;
++          yield piece;
++        }
++        if (!controller.byPause || signal?.aborted) return;
++      } catch (error) {
++        trace(`fill request ended at ${at}: ${(error && error.message) || error}${controller.byPause ? " (paused)" : ""}`);
++        // Paused (not the fill's own stop): go on from `at` once the game's read is served.
++        if (!controller.byPause || signal?.aborted) throw error;
++      } finally {
++        signal?.removeEventListener("abort", onOuter);
++        if (inner === controller) inner = null;
++      }
++    }
++  }
++  return { stream, pause, resume };
++}
++
++function post(event) {
++  try {
++    events?.postMessage(event);
++  } catch {
++    // the page has gone
++  }
++}
++
++async function open(msg) {
++  const stream = msg.stream;
++  importScripts(new URL("/cores/pcsx-rearmed/lazy-disc.js", self.location.href).href);
++  const lazy = self.PlayAgainLazyDisc;
++  events = new BroadcastChannel(`pa-disc-stream:${msg.nonce}`);
++  events.onmessage = (event) => {
++    const m = event.data || {};
++    if (m.type === "source-grant" && typeof m.grant === "string" && m.grant && typeof net?.setGrant === "function") net.setGrant(m.grant);
++    if (m.type === "close") {
++      close();
++      post({ type: "closed" });
++    }
++    // Quit to Home (B's DownloadParkCapable): the download stops here and its marks are written, before the
++    // leave's save; the game's reads are still served (the core runs on for that save).
++    if (m.type === "stream-park") {
++      try {
++        disc?.stop();
++      } catch {}
++      trace("parked");
++      post({ type: "parked" });
++    }
++    // The scripts' own reads (pa-disc-stream.js paStreamBlob: the region cache's disc key, the disc plan).
++    if (m.type === "read" && typeof m.id === "string") {
++      try {
++        if (!disc || closed) throw new Error("the disc is not open");
++        const bytes = readRange(Number(m.at), Number(m.length));
++        post({ type: "read-reply", id: m.id, bytes: bytes.buffer });
++      } catch (error) {
++        post({ type: "read-reply", id: m.id, error: (error && error.message) || String(error) });
++      }
++    }
++  };
++  memory = msg.buffer;
++  channel = msg.channel >>> 0;
++  words = new Int32Array(memory, channel, 8);
++  reader = new FileReaderSync();
++  const name = await lazy.storeName(stream.storeKey);
++  // Already down (a play that finished the download before): the cached file, no network.
++  const finished = stream.keep !== false ? await lazy.finishedFile(name, stream.size) : null;
++  if (finished) {
++    disc = { slice: (a, b) => finished.slice(a, b), complete: true, stop() {}, size: stream.size };
++    post({ type: "stream-complete" });
++    return;
++  }
++  if (stream.keep !== false) {
++    try {
++      // Its chunk map kept: a play stopped half way picks up where it was, when the page says the copy is this file.
++      store = await lazy.openOpfsStore(name, stream.size, { resume: stream.resume === true });
++    } catch {
++      store = null;
++    }
++  }
++  const kept = store !== null;
++  if (!store) store = lazy.memoryStore(lazy.CHUNK_BYTES);
++  chunkBytes = lazy.CHUNK_BYTES;
++  discSize = stream.size;
++  const count = Math.ceil(stream.size / chunkBytes);
++  if (kept && typeof store.mark === "function" && store.have && store.have.length === count) {
++    held = Uint8Array.from(store.have);
++    const mark = store.mark;
++    store.mark = (i) => {
++      held[i] = 1;
++      mark(i);
++    };
++  }
++  net = lazy.rangeFetcher({ url: stream.url, token: stream.token, sourceUrl: stream.sourceUrl, sourceGrant: stream.sourceGrant });
++  fill = pausableStream(net.fetchStream);
++  disc = lazy.createLazyDisc({
++    size: stream.size,
++    // A miss this worker fetched already (asynchronously, the fill stopped): lazy-disc takes those bytes.
++    fetchSync: (from, to) => {
++      const key = `${from}-${to}`;
++      const ahead = prefetched.get(key);
++      if (ahead) {
++        prefetched.delete(key);
++        return ahead;
++      }
++      return net.fetchSync(from, to);
++    },
++    fetchAsync: net.fetchAsync,
++    fetchStream: fill.stream,
++    store,
++    have: store.have,
++    capacityChunks: kept ? undefined : MEMORY_CHUNKS,
++    readBlobSync: (blob) => reader.readAsArrayBuffer(blob),
++    overlay: null,
++    onProgress: (loaded, total) => post({ type: "stream-progress", loaded, total }),
++    onComplete: () => post({ type: "stream-complete" }),
++    onStall: (error) => trace(`fill stalled: ${(error && error.message) || error}`),
++    onWait: (done, needed) => {
++      if (missing) return;
++      if (done === null) fill.resume();
++      else fill.pause();
++      post({ type: "disc-wait", done, needed });
++    },
++  });
++  if (stream.head) disc.seed(new Uint8Array(stream.head));
++  trace(`fill starts (resumed map: ${held ? held.reduce((n, b) => n + b, 0) : "none"} chunks)`);
++  disc.fill().then(
++    () => trace("fill ended"),
++    (error) => post({ type: "stream-error", message: (error && error.message) || String(error) }),
++  );
++}
++
++/** The bytes [at, at + n) of the disc, as the lazy disc has them (fetched first when they are missing). */
++function readRange(at, n) {
++  return new Uint8Array(reader.readAsArrayBuffer(disc.slice(at, at + n)));
++}
++
++/**
++ * The requests lazy-disc's read of [start, end) would make for the chunks this device lacks (its
++ * `ensure`: runs of missing chunks, MISS_RUN at most each); none when all are here or it cannot be told.
++ */
++function missingRuns(start, end) {
++  if (!held || disc?.complete || end <= start) return [];
++  const runs = [];
++  const last = Math.floor((end - 1) / chunkBytes);
++  let i = Math.floor(start / chunkBytes);
++  while (i <= last) {
++    if (held[i]) {
++      i++;
++      continue;
++    }
++    let j = i;
++    while (j < held.length && !held[j] && j - i < MISS_RUN) j++;
++    runs.push([i * chunkBytes, Math.min(discSize, j * chunkBytes)]);
++    i = j;
++  }
++  return runs;
++}
++
++/**
++ * A read of the game's that misses, fetched here before lazy-disc reads it: asynchronously, so the fill's
++ * request really stops (an abort only takes effect once this worker's thread is free) and the read has the
++ * link to itself. A synchronous Range read in lazy-disc, the fill aborted a moment before, shared the link
++ * with it all the same: 4 MB took ~2.9 s at 20.8 Mbit/s instead of ~1.6 s.
++ */
++async function fetchAhead(at, length) {
++  const runs = missingRuns(at, at + length);
++  if (!runs.length) return false;
++  const needed = runs.reduce((sum, [from, to]) => sum + to - from, 0);
++  missing = true;
++  trace(`miss ${at}+${length}: ${runs.map(([a, b]) => `${a}-${b}`).join(" ")}`);
++  fill.pause();
++  post({ type: "disc-wait", done: 0, needed });
++  try {
++    let done = 0;
++    for (const [from, to] of runs) {
++      const bytes = await net.fetchAsync(from, to);
++      if (bytes.length === to - from) prefetched.set(`${from}-${to}`, bytes);
++      done += to - from;
++    }
++  } catch {
++    // lazy-disc's own read tries again, synchronously, and fails the read if Drive still says no.
++  }
++  return true;
++}
++
++/** One request from a Dolphin thread: served, copied into the staging area, answered. */
++async function serve() {
++  const serial = Atomics.load(words, SERIAL);
++  const length = Atomics.load(words, LENGTH) >>> 0;
++  const at = (Atomics.load(words, OFF_HI) >>> 0) * 0x100000000 + (Atomics.load(words, OFF_LO) >>> 0);
++  const staging = Atomics.load(words, STAGING) >>> 0;
++  let result = -1;
++  const started = performance.now();
++  try {
++    if (!closed && disc) {
++      // The wait the page is told lasts until lazy-disc has the bytes (its own check of them is not a second wait).
++      const waited = await fetchAhead(at, length);
++      let bytes;
++      try {
++        if (closed) throw new Error("the disc was closed");
++        bytes = readRange(at, length);
++      } finally {
++        prefetched.clear();
++        if (waited) {
++          missing = false;
++          post({ type: "disc-wait", done: null });
++        }
++        fill?.resume();
++      }
++      new Uint8Array(memory, staging, bytes.length).set(bytes);
++      result = bytes.length;
++      stats.reads += 1;
++      stats.bytes += bytes.length;
++    }
++  } catch (error) {
++    post({ type: "stream-error", message: (error && error.message) || String(error) });
++  }
++  const ms = performance.now() - started;
++  if (ms > 50) {
++    stats.misses += 1;
++    stats.waitMs += ms;
++    stats.maxWaitMs = Math.max(stats.maxWaitMs, ms);
++  }
++  // An answer for a request the core gave up on (its 60 s) is dropped: the core asks again.
++  if (Atomics.load(words, SERIAL) !== serial || Atomics.load(words, ST) !== 1) return;
++  Atomics.store(words, RESULT, result);
++  Atomics.store(words, ANSWERED, serial);
++  Atomics.store(words, ST, 2);
++  Atomics.notify(words, ST);
++}
++
++async function loop() {
++  for (;;) {
++    const state = Atomics.load(words, ST);
++    if (state === 1) {
++      // The fill's next piece and the page's messages get their turn while the core consumes the answer
++      // (the wait below resolves as a task, never a microtask).
++      await serve();
++      continue;
++    }
++    const wait = Atomics.waitAsync(words, ST, state);
++    if (wait.async) await wait.value;
++  }
++}
++
++function close() {
++  if (closed) return;
++  closed = true;
++  try {
++    disc?.stop();
++  } catch {}
++  try {
++    if (store && !disc?.complete && store.close) store.close();
++  } catch {}
++}
++
++self.onmessage = async (event) => {
++  const msg = event.data || {};
++  try {
++    if (msg.type === "open") {
++      await open(msg);
++      self.postMessage({ type: "ready" });
++      loop();
++    } else if (msg.type === "stats") {
++      self.postMessage({ type: "stats", id: msg.id, stats: { ...stats, loaded: disc?.loaded ?? 0, complete: !!disc?.complete } });
++    } else if (msg.type === "close") {
++      close();
++      self.postMessage({ type: "closed" });
++    }
++  } catch (error) {
++    self.postMessage({ type: msg.type === "open" ? "failed" : "error", id: msg.id, message: (error && error.message) || String(error) });
++  }
++};
+diff --git a/src/pa-disc-stream.js b/src/pa-disc-stream.js
+new file mode 100644
+index 0000000..5a81688
+--- /dev/null
++++ b/src/pa-disc-stream.js
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++//
++// PlayAgain 0117: a GameCube or Wii disc that plays while it downloads (F84/F85, 2026-12-12).
++//
++// The page mounts a descriptor in place of a File: { paStream, nonce, name, size }, where paStream is
++// PlayAgain's ImageDiscStream (src/emulator/image-stream.ts: Drive URL, token, size, cache key, the
++// first 4 MiB as `head`). It crosses postMessage as plain data, like the harness's remoteDisc.
++//
++// - Dolphin's own disc reads (DirectIOFile on a path under /pa-stream/) never touch this worker: the core
++//   patch sends them through a channel in the wasm memory to the disc-read worker
++//   (pa-disc-stream-worker.js), which this module starts.
++// - The WORKERFS node under /pa-stream/ only gives the disc its name and size to open() and fstat(); a
++//   read through it is served from the head alone (nothing else is expected to read there).
++// - The scripts' own reads (the region cache's disc key, the disc plan in its worker) are asynchronous
++//   and go to the disc-read worker on the stream's BroadcastChannel, so they never wait on this worker's
++//   frame loop and never block it.
++
++export const PA_STREAM_DIR = "/pa-stream";
++export const PA_DISC_WORKER_NAME = "pa-disc-stream";
++
++export function isPaStreamDisc(x) {
++  return !!x && typeof x === "object" && !!x.paStream && typeof x.paStream === "object" && typeof x.nonce === "string" &&
++    !(typeof Blob === "function" && x instanceof Blob);
++}
++
++export function paChannelName(nonce) {
++  return `pa-disc-stream:${nonce}`;
++}
++
++function headOf(desc) {
++  const head = desc.paStream.head;
++  return head ? new Uint8Array(head) : new Uint8Array(0);
++}
++
++// Blob.slice's arguments: integers, negative from the end, NaN as 0.
++function clamper(size) {
++  return (v, d) => {
++    let n = v === undefined ? d : Math.trunc(Number(v));
++    if (Number.isNaN(n)) n = 0;
++    return Math.min(size, Math.max(0, n < 0 ? size + n : n));
++  };
++}
++
++const readers = new Map();
++function rangeReader(nonce) {
++  let reader = readers.get(nonce);
++  if (reader) return reader;
++  const channel = new BroadcastChannel(paChannelName(nonce));
++  const waiting = new Map();
++  let seq = 0;
++  channel.onmessage = (event) => {
++    const m = event.data || {};
++    if (m.type !== "read-reply" || !waiting.has(m.id)) return;
++    const { resolve, reject } = waiting.get(m.id);
++    waiting.delete(m.id);
++    if (m.error) reject(new Error(m.error));
++    else resolve(new Uint8Array(m.bytes));
++  };
++  const prefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
++  reader = (at, length) =>
++    new Promise((resolve, reject) => {
++      const id = `${prefix}-${++seq}`;
++      waiting.set(id, { resolve, reject });
++      channel.postMessage({ type: "read", id, at, length });
++    });
++  readers.set(nonce, reader);
++  return reader;
++}
++
++// The disc as an asynchronous Blob-like (what fileReader and readDiscKeyFromFile use): slice() gives an
++// object whose arrayBuffer() resolves with the bytes, from the head or from the disc-read worker.
++export function paStreamBlob(desc) {
++  const size = Number(desc.paStream.size);
++  const head = headOf(desc);
++  const clamp = clamper(size);
++  const read = (start, end) => {
++    if (end <= start) return Promise.resolve(new Uint8Array(0));
++    if (end <= head.length) return Promise.resolve(head.slice(start, end));
++    return rangeReader(desc.nonce)(start, end - start);
++  };
++  const buffer = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
++  return {
++    name: String(desc.name ?? desc.paStream.name ?? "disc.iso"),
++    size,
++    type: "",
++    lastModified: 0,
++    slice(a, b) {
++      const start = clamp(a, 0);
++      const end = clamp(b, size);
++      return { size: Math.max(0, end - start), type: "", arrayBuffer: async () => buffer(await read(start, end)) };
++    },
++    arrayBuffer: async () => buffer(await read(0, size)),
++  };
++}
++
++// The WORKERFS node's data: its size, and the head for any read that comes this way (a real Blob, as
++// FileReaderSync needs). Past the head a read fails: Dolphin's reads go through the channel.
++export function paStreamFsBlob(desc) {
++  const size = Number(desc.paStream.size);
++  const head = headOf(desc);
++  const clamp = clamper(size);
++  return {
++    name: String(desc.name ?? desc.paStream.name ?? "disc.iso"),
++    size,
++    type: "",
++    lastModified: 0,
++    slice(a, b) {
++      const start = clamp(a, 0);
++      const end = clamp(b, size);
++      if (end <= head.length) return new Blob([head.subarray(start, Math.max(start, end))]);
++      throw new Error(`pa-stream: a read through the file system at ${start}-${end} (Dolphin reads the disc through its channel)`);
++    },
++  };
++}
++
++// The disc-read worker of the disc mounted now (one at a time).
++let current = null;
++
++export async function startPaDiscWorker(desc, module, { createWorker = null } = {}) {
++  stopPaDiscWorker();
++  const channel = typeof module?._pa_disc_stream_channel === "function" ? module._pa_disc_stream_channel() >>> 0 : 0;
++  if (!channel) throw new Error("This core cannot read a disc while it downloads (no pa_disc_stream_channel)");
++  const worker = createWorker
++    ? createWorker()
++    : new Worker(new URL("./pa-disc-stream-worker.js", import.meta.url), { name: PA_DISC_WORKER_NAME });
++  current = worker;
++  await new Promise((resolve, reject) => {
++    worker.onmessage = (event) => {
++      const m = event.data || {};
++      if (m.type === "ready") resolve();
++      else if (m.type === "failed") reject(new Error(m.message || "the disc-read worker failed"));
++    };
++    worker.onerror = (event) => reject(new Error(event?.message || "the disc-read worker failed to load"));
++    worker.postMessage({ type: "open", stream: desc.paStream, nonce: desc.nonce, buffer: module.HEAPU8.buffer, channel });
++  });
++  return worker;
++}
++
++// The disc goes (another disc): the worker writes its marks and lets go of the store, then ends. Resolves
++// once it has (2 s at most), so the next disc's worker can open the same store.
++export function stopPaDiscWorker() {
++  const worker = current;
++  current = null;
++  if (!worker) return Promise.resolve();
++  return new Promise((resolve) => {
++    const end = () => {
++      clearTimeout(timer);
++      try {
++        worker.terminate();
++      } catch {}
++      resolve();
++    };
++    const timer = setTimeout(end, 2000);
++    worker.onmessage = (event) => {
++      if (event.data?.type === "closed") end();
++    };
++    try {
++      worker.postMessage({ type: "close" });
++    } catch {
++      end();
++    }
++  });
++}
+diff --git a/src/remote-disc.js b/src/remote-disc.js
+index dca263e..ecbea61 100644
+--- a/src/remote-disc.js
++++ b/src/remote-disc.js
+@@ -17,6 +17,8 @@
+ // make a player's engine read a disc from a third-party host, whatever the
+ // page lets through.
+ 
++import { isPaStreamDisc, paStreamBlob } from "./pa-disc-stream.js";
++
+ export function isRemoteDisc(x) {
+   return !!x && typeof x === "object" && typeof x.remoteDisc === "string" && !(typeof Blob === "function" && x instanceof Blob);
+ }
+@@ -35,6 +37,8 @@ export function remoteDiscAllowed(file, { anyHost = false } = {}) {
+ 
+ // The disc as a Blob-like (the descriptor), or the File itself.
+ export function asDiscBlob(file, { request = () => new XMLHttpRequest(), anyHost = false } = {}) {
++  // PlayAgain 0117: a disc that plays while it downloads, read asynchronously from its disc-read worker.
++  if (isPaStreamDisc(file)) return paStreamBlob(file);
+   if (!isRemoteDisc(file)) return file;
+   if (!remoteDiscAllowed(file, { anyHost })) throw new Error(`remote disc refused: ${String(file.remoteDisc).slice(0, 100)} is not on this machine`);
+   const size = Number(file.size);
+diff --git a/src/upstream-discio-worker.js b/src/upstream-discio-worker.js
+index 158d0db..5729b28 100644
+--- a/src/upstream-discio-worker.js
++++ b/src/upstream-discio-worker.js
+@@ -1,4 +1,6 @@
+ import { asDiscBlob } from "./remote-disc.js";
++// PlayAgain 0117: a disc that plays while it downloads.
++import { PA_STREAM_DIR, isPaStreamDisc, paStreamFsBlob, startPaDiscWorker, stopPaDiscWorker } from "./pa-disc-stream.js";
+ import { readSwapRing, readViRing } from "./harness-vi-ring.js";
+ import { createPipelineLog } from "./harness-pipeline-log.js";
+ import { startPcSampler } from "./harness-pc-sampler.js";
+@@ -220,6 +222,8 @@ const streamCapture = new StreamCapture();
+ let wgpuDiagnosticQuiet = false;
+ let wgpuDiagnosticLogFilter = installWgpuDiagnosticLogFilter({ enabled: false });
+ let mounted = false;
++// PlayAgain 0117: where the mounted disc is (WORKERFS_MOUNT_DIR, or PA_STREAM_DIR for a disc that streams).
++let mountedDir = WORKERFS_MOUNT_DIR;
+ let inputMask = 0;
+ let workerOwnsCanvas = false;
+ let renderCanvas = null;
+@@ -5227,7 +5231,9 @@ async function mountFile(file) {
+   // through a Blob-like; the descriptor itself goes on to the plan worker.
+   // Only from this machine, unless the harness hooks are on (remoteDiscAllowed).
+   const mountedDescriptor = file;
+-  file = asDiscBlob(file, { anyHost: harnessEnabled });
++  // PlayAgain 0117: a disc that plays while it downloads; Dolphin reads it through the disc-read worker.
++  const paStream = isPaStreamDisc(file);
++  file = paStream ? paStreamFsBlob(file) : asDiscBlob(file, { anyHost: harnessEnabled });
+   if (!moduleInstance) {
+     throw new Error("Upstream core must be loaded before mounting a disc");
+   }
+@@ -5240,22 +5246,27 @@ async function mountFile(file) {
+ 
+   const fs = moduleInstance.FS;
+   const safeName = sanitizeDiscFileName(file.name);
+-  const path = `${WORKERFS_MOUNT_DIR}/${safeName}`;
++  const mountDir = paStream ? PA_STREAM_DIR : WORKERFS_MOUNT_DIR;
++  const path = `${mountDir}/${safeName}`;
+ 
+   try {
+-    fs.mkdir(WORKERFS_MOUNT_DIR);
++    fs.mkdir(mountDir);
+   } catch {
+     // Mount point may already exist.
+   }
+ 
+   if (mounted) {
+-    fs.unmount(WORKERFS_MOUNT_DIR);
++    fs.unmount(mountedDir);
+     mounted = false;
+   }
++  // PlayAgain 0117: the previous disc's reader lets go of its store first (its marks written).
++  await stopPaDiscWorker();
++  if (paStream) await startPaDiscWorker(mountedDescriptor, moduleInstance);
+ 
+   const _t_workerfs = performance.now();
+-  fs.mount(resolveWorkerFs(moduleInstance), { blobs: [{ name: safeName, data: file }] }, WORKERFS_MOUNT_DIR);
++  fs.mount(resolveWorkerFs(moduleInstance), { blobs: [{ name: safeName, data: file }] }, mountDir);
+   mounted = true;
++  mountedDir = mountDir;
+   if (discReadaheadEnabled) readDiscAhead(resolveWorkerFs(moduleInstance));
+   if (harnessEnabled) {
+     timeDiscReads(resolveWorkerFs(moduleInstance));

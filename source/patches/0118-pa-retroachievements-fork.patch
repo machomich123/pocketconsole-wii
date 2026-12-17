@@ -1,0 +1,32 @@
+PlayAgain 0118: RetroAchievements reads a GameCube's or Wii's memory from the page (fork scripts only;
+the wasm is unchanged). Tree: the fork (src/upstream-discio-worker.js). A worker message, paRaMemory,
+answers the module's shared memory and where MEM1 and, on a Wii, MEM2 sit in it (WasmStateLayout
+words 15-16 and 20-21, the latter PlayAgain 0103's), so PlayAgain's page evaluates achievements
+reading them in place. Read only.
+diff --git a/src/upstream-discio-worker.js b/src/upstream-discio-worker.js
+index 5729b285..38ddaadf 100644
+--- a/src/upstream-discio-worker.js
++++ b/src/upstream-discio-worker.js
+@@ -2385,6 +2385,22 @@ async function handleMessage(type, payload) {
+     // PlayAgain 0111: the console CPU's clock while a game runs.
+     case "paSetOverclock":
+       return handleSavesMessage(type, payload);
++    case "paRaMemory": {
++      // PlayAgain 0118: RetroAchievements reads the console's memory from the page. The module's
++      // memory is shared, so the page is handed the buffer itself and where MEM1 and (on a Wii)
++      // MEM2 sit in it: WasmStateLayout words 15-16 (ram) and 20-21 (exram, PlayAgain 0103; 0 for
++      // a GameCube or with ?mem2inline=0). Read only.
++      const m = moduleInstance;
++      if (!m || typeof m._DolphinWeb_AotLayoutWords !== "function" || typeof m._malloc !== "function") return { supported: false };
++      const p = m._malloc(32 * 4);
++      try {
++        m._DolphinWeb_AotLayoutWords(p, 32);
++        const w = new Uint32Array(m.HEAPU8.buffer, p, 32);
++        return { supported: true, memory: m.HEAPU8.buffer, mem1Base: w[15] >>> 0, mem1Size: w[16] >>> 0, mem2Base: w[20] >>> 0, mem2Size: w[21] >>> 0 };
++      } finally {
++        m._free?.(p);
++      }
++    }
+     case "streamCapture":
+       if (!(payload?.writable instanceof WritableStream)) throw new Error("streamCapture needs a WritableStream");
+       // Frames reach this worker only when it presents them itself; OGL's CPU

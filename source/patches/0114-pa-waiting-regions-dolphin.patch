@@ -1,0 +1,152 @@
+PlayAgain 0114 (Dolphin; CachedInterpreter.cpp): region modules a Wii game's boot used to lose.
+(1) A module still waiting to be installed is no longer dropped when the code it covers is
+invalidated without a breakpoint. Its install checks its
+code against the plan's hashes (RegionInstallable) and refuses it only if the code did change, as the
+fork's 0085 already does for installed regions. The OS rewrites or re-DMAs code with the same bytes
+while the modules of a launch wait to be installed: Mario Kart Wii lost 12-49 of its 217 modules at
+every boot that way (installed 189-196, dropped 12-49, refused 0). Found with a probe of DropRegion (no installed region was dropped; all drops
+were waiting regions) and a check of every planned function's hash against guest RAM at boot (all
+matched). A forced invalidation (breakpoints) still drops them at once.
+(2) A module refused at install because its code is not the plan's at that moment is looked at
+again every 2 s, up to 60 times (s_region_retry), instead of being left to the block JIT for the
+session: with (1) alone, 0-11 of the 217 were refused per boot, by the moment of the install.
+--- a/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
++++ b/Source/Core/Core/PowerPC/CachedInterpreter/CachedInterpreter.cpp
+@@ -9475,6 +9475,9 @@
+   // Patch 0171: behind, but its estimate times the overrun passed the forced
+   // slice bound (counted once).
+   bool bound_refused = false;
++  // PlayAgain 0114: times its install was refused because its code was not
++  // the plan's yet (held for a later look, s_region_retry).
++  u32 pa_retries = 0;
+ };
+ std::mutex s_region_queue_mutex;
+ std::vector<PendingRegion> s_region_queue;
+@@ -9484,6 +9487,26 @@
+ // a hit in V8's native module cache. A region waits meanwhile; the block JIT
+ // runs its code.
+ std::vector<PendingRegion> s_region_waiting;
++// PlayAgain 0114: a module refused at install because its code was not the
++// plan's at that moment (a Wii game rewriting or reloading code while its
++// modules are installed at boot) is looked at again every
++// REGION_RETRY_EVERY, up to REGION_RETRY_TRIES times, instead of being left
++// to the block JIT for the session. Mario Kart Wii: 0-11 of its 217 modules
++// refused per boot, by the moment of the install.
++struct RetryRegion
++{
++  PendingRegion pending;
++  std::chrono::steady_clock::time_point due;
++};
++std::vector<RetryRegion> s_region_retry;
++constexpr std::chrono::milliseconds REGION_RETRY_EVERY{2000};
++constexpr u32 REGION_RETRY_TRIES = 60;
++void HoldRegionForRetry(PendingRegion&& pending, std::chrono::steady_clock::time_point now)
++{
++  if (pending.pa_retries++ >= REGION_RETRY_TRIES)
++    return;
++  s_region_retry.push_back({std::move(pending), now + REGION_RETRY_EVERY});
++}
+ // A ready byte cleared by another key of its slot is never set again for
+ // this one: past this much host time the region compiles synchronously. In
+ // host time, not slices: a slice is tens of microseconds, and the worker
+@@ -9812,6 +9835,7 @@
+   s_region_filter.fill(0);
+   std::fill(s_region_pages.begin(), s_region_pages.end(), 0);
+   s_region_waiting.clear();
++  s_region_retry.clear();  // PlayAgain 0114
+   s_region_service_start.reset();
+   s_region_sleep_installs = 0;
+   s_region_sleep_used_ms = 0;
+@@ -10096,6 +10120,25 @@
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(s_region_load_window))
+             .time_since_epoch()
+             .count();
++  }
++  if (!s_region_retry.empty())
++  {
++    // PlayAgain 0114: modules whose look is due go back to the queue.
++    const auto due_at = std::chrono::steady_clock::now();
++    std::lock_guard lock(s_region_queue_mutex);
++    for (std::size_t r = 0; r < s_region_retry.size();)
++    {
++      if (due_at < s_region_retry[r].due)
++      {
++        ++r;
++        continue;
++      }
++      s_region_queue.push_back(std::move(s_region_retry[r].pending));
++      if (r + 1 != s_region_retry.size())
++        s_region_retry[r] = std::move(s_region_retry.back());
++      s_region_retry.pop_back();
++    }
++    s_region_queue_nonempty.store(!s_region_queue.empty(), std::memory_order_release);
+   }
+   if (s_region_waiting.empty() && !s_region_queue_nonempty.load(std::memory_order_acquire))
+     return;
+@@ -10240,10 +10283,14 @@
+       }
+       pending.repost = false;
+       ++n;
++      const u32 refused_before = s_region_stats.regions_refused;
+       if (!installable(pending) ||
+           TryInstallRegion(pending, ready_bits_ptr, spent_ms, InstallPath::First))
+       {
+-        s_region_waiting[i] = std::move(s_region_waiting.back());
++        if (s_region_stats.regions_refused != refused_before)
++          HoldRegionForRetry(std::move(s_region_waiting[i]), now);
++        if (i + 1 != s_region_waiting.size())
++          s_region_waiting[i] = std::move(s_region_waiting.back());
+         s_region_waiting.pop_back();
+       }
+       else
+@@ -10287,6 +10334,7 @@
+     // Its own bytes, synchronously, unless the byte is still set (the request
+     // path then clears the in-flight mark): a hit either way once answered.
+     // Waited past a slice where the game may have reloaded its code.
++    const u32 refused_before = s_region_stats.regions_refused;
+     const bool done =
+         !installable(pending) ||
+         TryInstallRegion(pending, ready && ready_bits_ptr ? ready_bits_ptr : 0, spent_ms,
+@@ -10320,7 +10368,10 @@
+     }
+     if (done)
+     {
+-      s_region_waiting[i] = std::move(s_region_waiting.back());
++      if (s_region_stats.regions_refused != refused_before)
++        HoldRegionForRetry(std::move(s_region_waiting[i]), now);
++      if (i + 1 != s_region_waiting.size())
++        s_region_waiting[i] = std::move(s_region_waiting.back());
+       s_region_waiting.pop_back();
+     }
+     else
+@@ -10342,8 +10393,13 @@
+       s_region_queue.erase(s_region_queue.begin());
+       s_region_queue_nonempty.store(!s_region_queue.empty(), std::memory_order_release);
+     }
++    const u32 refused_before = s_region_stats.regions_refused;
+     if (!installable(pending))
++    {
++      if (s_region_stats.regions_refused != refused_before)
++        HoldRegionForRetry(std::move(pending), now);
+       continue;
++    }
+     // A module handed to this pthread before the boot is installed at once;
+     // any other is posted to the compiler worker and waits for its byte.
+     pending.posted = now;
+@@ -10744,9 +10800,13 @@
+   // MEM1 offsets: the 0x8 and 0xC views and DMA (physical) addresses meet.
+   const u64 begin = address & 0x01ffffff;
+   const u64 end = size >= 0x01800000 ? u64{0x01800000} : begin + size;
+-  // A region still waiting for its module whose code was rewritten: dropped
+-  // now (it would be refused at install by its hashes anyway).
+-  for (std::size_t w = 0; w < s_region_waiting.size();)
++  // A region still waiting for its module: dropped now only by a forced
++  // invalidation (breakpoints). Otherwise its install checks its code against
++  // the plan's hashes (RegionInstallable) and refuses it only if the code did
++  // change: the OS rewrites or re-DMAs code with the same bytes while modules
++  // wait (PlayAgain 0114: Mario Kart Wii lost 12-49 of its 217 modules at
++  // every boot that way, among them the OS interrupt gates).
++  for (std::size_t w = 0; forced && w < s_region_waiting.size();)
+   {
+     const auto& ranges = s_region_waiting[w].ranges;
+     bool hit = false;
