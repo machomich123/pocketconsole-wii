@@ -5,7 +5,7 @@ Never serves the game over the network: Playwright selects it locally.
 import argparse, json, pathlib, http.server, threading, time, urllib.parse
 from playwright.sync_api import sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless"}
+FLAGS={"compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -35,7 +35,7 @@ def load_report(path,base_report=None):
 def replay(args):
  run=load_report(args.report,args.base_report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"27"})
+ cfg.update({"nonet":"","v":"28"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""
