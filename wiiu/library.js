@@ -442,10 +442,18 @@ export async function importWuaFiles(fileList, onProgress) {
     let writable;
     try {
       const fh = await wuaDir.getFileHandle(file.name, { create: true });
-      writable = await fh.createWritable();
-      await streamToWritable(file.stream(), writable, (n) => {
-        done += n;
-        report(file.name);
+      // Dedicated OPFS worker writes bounded slices, avoiding an unbounded browser stream.
+      let previous=0;
+      await new Promise((resolve,reject)=>{
+        const worker=new Worker(new URL("./pc-import-worker.js?v=5",import.meta.url));
+        const finish=(err)=>{worker.terminate();err?reject(err):resolve();};
+        worker.onerror=e=>finish(Error(e.message||"Import worker failed"));
+        worker.onmessage=({data})=>{
+          if(data.error)return finish(Error(data.error));
+          if(Number.isFinite(data.offset)){done+=data.offset-previous;previous=data.offset;report(file.name);}
+          if(data.done)finish();
+        };
+        worker.postMessage({file});
       });
       imported.push({ name: file.name, size: file.size, titleCount: titles.length });
       report(file.name, true);

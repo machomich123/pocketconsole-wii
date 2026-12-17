@@ -4,7 +4,7 @@ import { bindMobilePad } from "./pc-pad.js";
 // Hotkeys, Title & Save Manager, Amiibo/NFC, Screenshots), emulator launch, and WebAudio.
 import { CemuAudioOutput } from "./audio.js";
 import { CemuNetBridge } from "./net.js";
-import { buildLibrary, collectPicked, importFiles, importWuaFiles, regionName } from "./library.js";
+import { buildLibrary, collectPicked, importFiles, importWuaFiles, regionName } from "./library.js?v=5";
 import { t, applyI18n, getLang, setLang, LANGUAGES, CONSOLE_LANGUAGES } from "./i18n.js";
 import { icon, applyIcons } from "./icons.js";
 import {
@@ -322,7 +322,7 @@ async function refreshGames() {
   if (running) return;
   setStatus("status.scanning");
   try {
-    library = await buildLibrary({ httpBase: query.get("gameurl") || "/rom", includeHttp: settings.httpSource });
+    library = await buildLibrary({ httpBase: pcLocalBase || query.get("gameurl") || "/rom", includeHttp: !!pcLocalBase || settings.httpSource });
   } catch (e) {
     log("game scan failed: " + e);
     library = [];
@@ -490,6 +490,43 @@ async function importFolder() {
 }
 
 let importingWua = false;
+let pcLocalFile=null,pcLocalBase=null,pcLocalToken=null,pcRegistering=null;
+async function pcRegisterLocal(){
+ if(pcRegistering)return pcRegistering;
+ if(!pcLocalFile)throw Error('Select a local file first');
+ pcRegistering=(async()=>{
+ const registration=await navigator.serviceWorker.register('../coi-sw.js',{scope:'../'});
+ await navigator.serviceWorker.ready;
+ if(!navigator.serviceWorker.controller)await new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>reject(Error('Local reader preparing. Reload once and select the game.')),8000);
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);resolve();},{once:true});
+  if(navigator.serviceWorker.controller){clearTimeout(timer);resolve();}
+ });
+ const controller=navigator.serviceWorker.controller;
+ await new Promise((resolve,reject)=>{
+  const channel=new MessageChannel();
+  const timer=setTimeout(()=>{channel.port1.close();reject(Error('Local file reader did not respond. Reload once.'));},8000);
+  channel.port1.onmessage=e=>{clearTimeout(timer);channel.port1.close();e.data?.ok?resolve():reject(Error('Local file reader rejected file'));};
+  controller.postMessage({type:'pc-local-v1',token:pcLocalToken,file:pcLocalFile},[channel.port2]);
+ });
+ })();
+ try{await pcRegistering;}finally{pcRegistering=null;}
+}
+async function pcOpenLocal(file){
+ if(!/\.wua$/i.test(file.name))throw Error('Choose a .wua game');
+ pcLocalFile=file;
+ pcLocalToken=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ pcLocalBase=new URL('./pc-local/'+pcLocalToken,location.href).href;
+ await pcRegisterLocal();
+ window.pcRecord?.('Local file connected; no full copy');
+ await refreshGames();
+ const game=library.find(g=>g.base?.e?.gameUrl===pcLocalBase);
+ if(!game)throw Error('Could not read game archive metadata');
+ select(game.key);document.querySelector('#pcPlay').disabled=false;
+ window.pcRecord?.('Ready: '+displayName(game)+' (direct file)');
+ document.querySelector('#pcCompat').textContent='Ready: '+displayName(game)+' · local file, no upload or copy';
+}
+setInterval(()=>{if(pcLocalFile)pcRegisterLocal().catch(()=>{});},12000);
 
 function importWua() {
   if (running || importingWua) return;
@@ -502,6 +539,7 @@ async function handleWuaImport(fileList) {
   const files = [...fileList];
   importingWua = true;
   try {
+    if(!query.has("copyimport")){await pcOpenLocal(files[0]);return;}
     const needBytes = files.reduce((a, f) => a + (f.size || 0), 0);
     if (navigator.storage?.estimate && needBytes > 0) {
       try {
@@ -523,7 +561,7 @@ async function handleWuaImport(fileList) {
       setProgress(done, all, t("import.progress", { done: (done / 1e9).toFixed(2), total: (all / 1e9).toFixed(2), mbps: mbps.toFixed(0), path: name }));
       const pct=all?Math.floor(done/all*10)*10:0; if(pct!==lastProgress){lastProgress=pct;window.pcRecord?.("Local import "+pct+"%");}
     });
-    window.pcRecord?.("Local import finished");
+    window.pcRecord?.(res.errors.length?"Import failed: "+res.errors.map(e=>e.reason).join(", "):"Local import finished");
     setProgress(0, 0, "");
     if (res.imported.length || res.skipped.length) {
       const names = [...res.imported.map((x) => x.name), ...res.skipped].join(", ");
@@ -541,7 +579,8 @@ async function handleWuaImport(fileList) {
       });
       showDialog(t("import.wuaErrTitle"), lines.map((l) => `<p>${esc(l)}</p>`).join(""));
     }
-  } finally {
+  } catch(e){window.pcRecord?.("Import failed: "+e.message);document.querySelector("#pcCompat").textContent="Import failed: "+e.message;log("Import failed: "+e);}
+  finally {
     setProgress(0, 0, "");
     importingWua = false;
   }
@@ -609,7 +648,7 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", syncWakeLock);
 
 function handleOutput(line) {
-  if(!window.pcFirstFrame&&/\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
+  if(!window.pcFirstFrame&&/\[Cemu\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
   if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
     s.push(Math.round(performance.now() / 1000) + " " + line);
@@ -950,6 +989,7 @@ function applyLogFlags() {
 
 async function launchGame(g) {
   if (running) return;
+  if(pcLocalFile && g.base.e.gameUrl===pcLocalBase){try{await pcRegisterLocal();}catch(e){window.pcRecord?.("Launch failed: "+e.message);return;}}
   const td = tdata(g.titleId);
   td.last = Date.now();
   saveTitleData();
@@ -971,14 +1011,14 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRecord?.("Play pressed");
   if (running) return;
   const gp = info.gameProfile || null;
-  if (gp?.startWithPadView) settings.onlyGamepad = true;
+  if (gp?.startWithPadView) { settings.onlyGamepad = true; settings.padView=true; }
 
   // Apply per-game controller overrides if set
   const activeSlots = controllers.map((c) => ({ ...c }));
   if (gp?.controllerType) activeSlots[0].type = gp.controllerType;
   if (gp?.controllerProfile && profiles[gp.controllerProfile]) activeSlots[0].profile = gp.controllerProfile;
   input.setControllers(activeSlots, profiles);
-  document.querySelector("#pcChoose").disabled=true;document.querySelector("#pcPlay").disabled=true;document.querySelector("#pcPadToggle").hidden=false;document.querySelector("#pcStop").hidden=false;
+  document.querySelector("#pcDemo").disabled=true;document.querySelector("#pcChoose").disabled=true;document.querySelector("#pcPlay").disabled=true;document.querySelector("#pcPadToggle").hidden=false;document.querySelector("#pcStop").hidden=false;
 
   const gfxEnv = await buildGfxPacksEnv();
 
@@ -1011,7 +1051,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     }, 60000);
   }
 
-  const noJit = !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
+  const noJit = !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1787,6 +1827,21 @@ const dialogs = initDialogs({
 // ---------- actions ----------
 
 document.querySelector("#pcChoose").addEventListener("click",importWua);
+document.querySelector("#pcDemo").addEventListener("click",async()=>{
+ if(running||importingWua)return;
+ const b=document.querySelector("#pcDemo");b.disabled=true;
+ try{
+  window.pcRecord?.("Play pressed: 66 kB homebrew");
+  const bytes=await (await fetch("./demo/helloworld.rpx")).arrayBuffer();
+  if(bytes.byteLength!==66299)throw Error("Unexpected demo size");
+  const root=await navigator.storage.getDirectory();
+  const dir=await root.getDirectoryHandle("pc-demo",{create:true});
+  const h=await dir.getFileHandle("helloworld.rpx",{create:true});
+  const f=await h.createWritable();await f.write(bytes);await f.close();
+  window.pcRecord?.("Homebrew copied to OPFS");
+  await startEmulator("/opfs/pc-demo/helloworld.rpx",null,{name:"PocketConsole controller test",forceInterpreter:true,gameProfile:{controllerType:"gamepad",startWithPadView:true}});
+ }catch(e){window.pcRecord?.("Demo failed: "+e.message);document.querySelector("#pcCompat").textContent="Demo failed: "+e.message;b.disabled=false;}
+});
 document.querySelector("#pcPlay").addEventListener("click",()=>{const game=library.find(g=>g.key===selectedKey)||library[0];if(game)launchGame(game)});
 document.querySelector("#pcStop").addEventListener("click",stopEmulator);
 const actions = {
