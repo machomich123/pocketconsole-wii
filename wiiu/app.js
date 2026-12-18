@@ -654,6 +654,7 @@ function handleOutput(line) {
     return;
   }
 
+  if(query.has("freezeinspect")&&/^\[(?:WebGPU|Cemu)\] (?:readback forced|gpu thread waits|fiber sched lock|fiber switches\/s|guest thread busy|ms\/s:|cp ops)/.test(line))window.pcFreezeCore?.(line);
   if(line.includes("[WebGPU] mem:"))window.pcMemorySample?.(line);
 
   if(/^\[PCGPU\] (?:software swizzle (compile|pace|native)|attachment shorthand) /.test(line)){window.pcRunEvent?.("stage","GPU: "+line);return;}
@@ -1098,7 +1099,8 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
 
   const noJit = !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile")});
+  window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1127,6 +1129,8 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcSerialCompile: query.has("serialcompile"),
     pcBindingFix: query.has("bindingfix"),
     pcViewless: query.has("viewless"),
+    pcFreezeShared: window.pcFreezeShared,
+    pcCaptureOps: location.hostname==="127.0.0.1"&&query.has("captureops"),
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
@@ -1152,7 +1156,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       m.ENV.CEMU_WEB_AUDIO_DELAY = String(+settings.audioDelay || 4);
       m.ENV.CEMU_WEB_VSYNC = String(+settings.vsync || 0);
       m.ENV.CEMU_WEB_UPSIDE_DOWN = settings.upsideDown ? "1" : "0";
-      m.ENV.CEMU_WEB_DRAWDONE_SYNC = (settings.drawdoneSync || query.has("drawdonesync") || query.has("raceprofile")) ? "1" : "0";
+      m.ENV.CEMU_WEB_DRAWDONE_SYNC = (!query.has("nodrawsync")&&(settings.drawdoneSync || query.has("drawdonesync") || query.has("raceprofile"))) ? "1" : "0";
       m.ENV.CEMU_WEB_ASYNC_COMPILE = settings.asyncCompile && !query.has("gpucompat") ? "1" : "0";
       m.ENV.CEMU_WEB_GAMMA = `${settings.overrideGamma ? 1 : 0},${+settings.targetGamma || 2.2},${settings.displaySrgb ? 0 : (+settings.displayGamma || 2.2)}`;
       m.ENV.CEMU_WEB_SCALE_FILTER = `${+settings.upscaleFilter || 0},${+settings.downscaleFilter || 0}`;
@@ -1165,7 +1169,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       if (query.has("showfmt")) m.ENV.CEMU_WEB_SHOWFMT = query.get("showfmt");
       if (query.has("showw")) m.ENV.CEMU_WEB_SHOWW = query.get("showw");
       if (query.has("psovr")) m.ENV.CEMU_WEB_PSOVR = query.get("psovr");
-      if (query.has("drawdonesync")) m.ENV.CEMU_WEB_DRAWDONE_SYNC = "1";
+      if (query.has("drawdonesync")&&!query.has("nodrawsync")) m.ENV.CEMU_WEB_DRAWDONE_SYNC = "1";
       if (query.has("fbkexact")) m.ENV.CEMU_WEB_FBK_EXACT = "1";
       if (query.has("nodirectbc")||query.has("gpucompat")) m.ENV.CEMU_WEB_NO_DIRECT_BC = "1";
       if (query.has("dumpshaders")) m.ENV.CEMU_WEB_DUMP_FAILED_SHADERS = "1";
@@ -1177,6 +1181,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   });
   window.pcRecord?.("Runtime initialized");
   window.cemu = module;
+  try{window.pcZoneAddress=module._cemu_web_zone_addr?.()>>>0;}catch{window.pcZoneAddress=0;}
   window.cemuSetPsOverride = (spec) => {
     const bytes = new TextEncoder().encode(spec + "\0");
     const ptr = module._cemu_web_debug_psovr_buf();

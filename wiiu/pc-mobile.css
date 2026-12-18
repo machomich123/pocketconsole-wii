@@ -27,3 +27,5 @@ body{grid-template-rows:auto auto auto auto minmax(0,1fr) auto auto}.pc-diag{dis
 @media(orientation:landscape) and (max-height:520px){body.pc-playing #pcPad button{min-height:25px}}
 
 #pcVersion{font-size:11px;white-space:nowrap;opacity:.8;font-variant-numeric:tabular-nums}
+
+#pcFreezeStatus{font-size:11px;color:#ffca80;white-space:normal} #pcFreezeStatus[hidden]{display:none}
