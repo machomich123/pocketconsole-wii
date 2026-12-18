@@ -55,7 +55,7 @@ with sync_playwright() as p:
         const enc = d.createCommandEncoder();
         const buf0 = d.createBuffer({{ size: 256 * 256 * 8, usage: 12 }});
         enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 2048 }}, {{ texture: t1, mipLevel: 0 }}, [1024, 1024, 1]);
-        enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 512 }}, {{ texture: t1, mipLevel: 2 }}, [256, 256, 1]);
+        enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 256 }}, {{ texture: t1, mipLevel: 3 }}, [128, 128, 1]);
         q.submit([enc.finish()]);
         await q.onSubmittedWorkDone();
 
@@ -65,10 +65,10 @@ with sync_playwright() as p:
     }}""")
     print(res)
     assert res["err"] is None, f"WebGPU validation error: {res['err']}"
-    assert res["t1w"] == 256 and res["t1m"] == 9
-    assert res["t2w"] == 128 and res["t2m"] == 8
+    assert res["t1w"] == 128 and res["t1m"] == 8
+    assert res["t2w"] == 64 and res["t2m"] == 7
     assert res["stats"]["count"] == 2
-    assert res["stats"]["skippedUploads"] == 3 # mip 0 + mip 1 writeTexture + mip 0 copyBufferToTexture
+    assert res["stats"]["skippedUploads"] == 4 # mip 0..2 writeTexture + mip 0 copyBufferToTexture
     assert res["stats"]["savedBytes"] > 600000
     b.close()
     print("PASS test_mip_drop_v43")

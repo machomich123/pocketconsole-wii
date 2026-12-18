@@ -1,5 +1,5 @@
-// Drop top 1-2 mip levels of large non-render-target BC textures (mips>=2, >=256px)
-// to cut ~100+ MiB of live GPU texture memory on iOS Safari/Metal.
+// Aggressively drop top 1-3 mip levels of non-render-target mipmapped textures (BC & RGBA >=128px)
+// to minimize live GPU texture memory on iOS Safari/Metal.
 function pcInstallMipDrop(device, report = null) {
   const makeTexture = device.createTexture.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
@@ -8,12 +8,18 @@ function pcInstallMipDrop(device, report = null) {
   const dropped = new WeakMap();
   const stats = { count: 0, skippedUploads: 0, savedBytes: 0 };
 
-  function bcBytes(w, h, z, fmt, mips) {
-    const bpp = /^bc[14]/.test(fmt) ? 8 : 16;
+  function texBytes(w, h, z, fmt, mips) {
+    let block = 1, bpp = 4;
+    if (/^bc[14]/.test(fmt)) { block = 4; bpp = 8; }
+    else if (/^bc/.test(fmt)) { block = 4; bpp = 16; }
+    else if (/^rgba16|^rg32/.test(fmt)) { bpp = 8; }
+    else if (/^rgba32/.test(fmt)) { bpp = 16; }
+    else if (/^r8/.test(fmt)) { bpp = 1; }
+    else if (/^rg8|^r16/.test(fmt)) { bpp = 2; }
     let tot = 0;
     for (let i = 0; i < mips; i++) {
       const mw = Math.max(1, w >> i), mh = Math.max(1, h >> i);
-      tot += Math.ceil(mw / 4) * Math.ceil(mh / 4) * z * bpp;
+      tot += Math.ceil(mw / block) * Math.ceil(mh / block) * z * bpp;
     }
     return tot;
   }
@@ -24,16 +30,23 @@ function pcInstallMipDrop(device, report = null) {
     const usage = d?.usage ?? 0;
     const dim = d?.dimension ?? "2d";
     const samples = d?.sampleCount ?? 1;
-    if (/^bc[1-7]/.test(fmt) && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
+    const isBC = /^bc[1-7]/.test(fmt);
+    const isColor = /^(rgba8|bgra8|rgba16float|r8|rg8)/.test(fmt);
+    if ((isBC || isColor) && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
       const h = sz.height ?? sz[1] ?? 0;
       const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
+      const align = isBC ? 4 : 1;
+      const maxDim = Math.max(w, h);
+      let want = 0;
+      if (maxDim >= 1024 && mips >= 4) want = 3;
+      else if (maxDim >= 256 && mips >= 3) want = 2;
+      else if (maxDim >= 128 && mips >= 2) want = 1;
       let drop = 0;
-      if ((w >= 512 || h >= 512) && mips >= 3 && w >= 16 && h >= 16 && (w % 16 === 0) && (h % 16 === 0)) {
-        drop = 2;
-      } else if ((w >= 256 || h >= 256) && w >= 8 && h >= 8 && (w % 8 === 0) && (h % 8 === 0)) {
-        drop = 1;
+      for (let k = want; k >= 1; k--) {
+        const div = align * (1 << k);
+        if (w >= div && h >= div && (w % div === 0) && (h % div === 0)) { drop = k; break; }
       }
       if (drop > 0) {
         const nw = w >> drop, nh = h >> drop, nm = mips - drop;
@@ -57,7 +70,7 @@ function pcInstallMipDrop(device, report = null) {
           return origCreateView(next);
         };
         stats.count++;
-        stats.savedBytes += bcBytes(w, h, z, fmt, mips) - bcBytes(nw, nh, z, fmt, nm);
+        stats.savedBytes += texBytes(w, h, z, fmt, mips) - texBytes(nw, nh, z, fmt, nm);
         if (report && (stats.count <= 5 || stats.count % 32 === 0)) report({ ...stats });
         return tex;
       }
