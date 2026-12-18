@@ -35,7 +35,7 @@ def load_report(path,base_report=None):
 def replay(args):
  run=load_report(args.report,args.base_report);dev=run["device"];scr=dev.get("screen",{})
  cfg={k:str(v) for k,v in run.get("config",{}).items() if k in FLAGS}
- cfg.update({"nonet":"","v":"36"})
+ cfg.update({"nonet":"","v":"37"})
  if args.raceprofile:cfg["raceprofile"]=""
  if args.no_raceprofile:cfg.pop("raceprofile",None)
  if args.mobilelimits:cfg["mobilelimits"]=""

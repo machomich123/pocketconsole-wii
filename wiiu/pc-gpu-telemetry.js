@@ -1,10 +1,9 @@
-// Lightweight, approximate GPU resource telemetry. No readback, no texture data.
 function pcGpuTelemetry(device){
  const counters={buffersCreated:0,bufferBytesCreated:0,texturesCreated:0,textureBytesEstimated:0,pipelinesCreated:0,buffersDestroyed:0,bufferBytesDestroyed:0,texturesDestroyed:0,textureBytesDestroyed:0,viewsCreated:0,largestBufferBytes:0,bufferCacheBytes:0,submits:0,lastFenceMs:null};
  let last=performance.now(), pending=false, stopped=false, lastSnapshot=null, fenceStart=0;
  const snapshot=()=>({...counters,queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
- const wrap=(obj,name,after)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){const result=orig.apply(this,args);try{after(result,args[0]);}catch{}return result;}})}catch{}};
+ const wrap=(obj,name,after,before)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){let ticket;try{ticket=before?.(args[0]);}catch{}const result=orig.apply(this,args);try{ticket?.();after(result,args[0]);}catch{}return result;}})}catch{}};
  const trace=!!Module["pcShaderTrace"];
  const formats=new Map(),shapes=new Map(),small=new WeakMap();
  const textureUse={created:0,destroyed:0,copySource:0,copyDest:0,uploads:0,viewCalls:0,destroyedNoUse:0,destroyedCopyOnly:0};
@@ -21,9 +20,22 @@ function pcGpuTelemetry(device){
   let total=0;for(let i=0;i<(d.mipLevelCount||1);i++)total+=Math.ceil(Math.max(1,w>>i)/block)*Math.ceil(Math.max(1,h>>i)/block)*(d.dimension==="3d"?Math.max(1,z>>i):z)*bpp*(d.sampleCount||1);
   return total;
  };
- wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});burst();});
+ // Record metadata only. A returned object does not prove GPU completion.
+ const large = kind => d => {
+   if (!trace) return;
+   const n = kind === "buffer" ? Number(d.size) : bytes(d);
+   if (n < 4194304) return;
+   const size = d.size;
+   const info = {kind, bytes:n, usage:d.usage, submit:counters.submits};
+   if (kind === "texture") Object.assign(info, {format:d.format,
+     extent:[size.width??size[0],size.height??size[1]??1,size.depthOrArrayLayers??size[2]??1],
+     dimension:d.dimension||"2d", mips:d.mipLevelCount||1, samples:d.sampleCount||1});
+   emit("largeResource",{...info,phase:"begin"});
+   return () => emit("largeResource",{...info,phase:"returned"});
+ };
+ wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});burst();},large("buffer"));
  wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);const k=String(d.format||"unknown");
-  if(trace&&k==="rg11b10ufloat"&&(d.size.width??d.size[0])<=32&&(d.size.height??d.size[1])<=32){small.set(resource,{});textureUse.created++;if(textureStack===null){textureStack=String(new Error().stack||"").split("\n").filter(x=>x.includes("wasm-function")).slice(0,8).map(x=>x.match(/wasm-function\[\d+\](?::0x[0-9a-f]+)?/i)?.[0]).filter(Boolean);}}if(trace){const z=d.size,shape=[k,d.dimension||"2d",z.width??z[0],z.height??z[1]??1,z.depthOrArrayLayers??z[2]??1,d.mipLevelCount||1,d.usage].join(":");shapes.set(shape,(shapes.get(shape)||0)+1);}const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;const v=small.get(resource);if(v){textureUse.destroyed++;if(!v.copySource&&!v.copyDest&&!v.uploads&&!v.viewCalls)textureUse.destroyedNoUse++;if((v.copySource||v.copyDest)&&!v.uploads&&!v.viewCalls)textureUse.destroyedCopyOnly++;}}});wrap(resource,"createView",()=>{counters.viewsCreated++;track(resource,"viewCalls");});if(counters.texturesCreated%32===0)burst();});
+  if(trace&&k==="rg11b10ufloat"&&(d.size.width??d.size[0])<=32&&(d.size.height??d.size[1])<=32){small.set(resource,{});textureUse.created++;if(textureStack===null){textureStack=String(new Error().stack||"").split("\n").filter(x=>x.includes("wasm-function")).slice(0,8).map(x=>x.match(/wasm-function\[\d+\](?::0x[0-9a-f]+)?/i)?.[0]).filter(Boolean);}}if(trace){const z=d.size,shape=[k,d.dimension||"2d",z.width??z[0],z.height??z[1]??1,z.depthOrArrayLayers??z[2]??1,d.mipLevelCount||1,d.usage].join(":");shapes.set(shape,(shapes.get(shape)||0)+1);}const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;const v=small.get(resource);if(v){textureUse.destroyed++;if(!v.copySource&&!v.copyDest&&!v.uploads&&!v.viewCalls)textureUse.destroyedNoUse++;if((v.copySource||v.copyDest)&&!v.uploads&&!v.viewCalls)textureUse.destroyedCopyOnly++;}}});wrap(resource,"createView",()=>{counters.viewsCreated++;track(resource,"viewCalls");});if(counters.texturesCreated%32===0)burst();},large("texture"));
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
   lastSnapshot=snapshot();emit("gpuActivity",lastSnapshot);

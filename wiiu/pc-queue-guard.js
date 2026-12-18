@@ -17,7 +17,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
   return total;
  };
   let until=0, sinceBreak=0, byteBreaks=0, loadFences=0, loadBytes=0;
-  let largest=0, lastSerial=0;
+  let preFences=0, largest=0, lastSerial=0;
   function checkpoint(handle) {
     sinceBreak=0;
     lastSerial=submitted;
@@ -75,8 +75,8 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     return result;
   };
 
-  function drain() {
-    if (disabled || submitted - completed < limit) return;
+  function drain(minimum = limit) {
+    if (disabled || submitted - completed < minimum) return;
     if (acquired) { skipped++; return; }
     if (pending) return pending.promise;
     const serial = submitted;
@@ -103,6 +103,16 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
   }
   return {
     texture,
+    beforeTexture(desc) {
+      if (!until || performance.now() >= until || acquired || disabled || lost ||
+          bytes(desc) < 4194304 || submitted === completed) return;
+      const target = submitted;
+      preFences++;
+      // An existing fence may cover only an earlier submission.
+      return drain(1)?.then(() => {
+        if (completed < target && !acquired && !disabled && !lost) return drain(1);
+      });
+    },
     drain,
     afterWait() {
       checkpoints++;
@@ -128,6 +138,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }
