@@ -1,4 +1,4 @@
-﻿name: Apple physical memory regression
+﻿name: Freeze Inspector regression on Apple WebKit
 on:
   push:
     branches: [gpu-lab-free-ci]
@@ -8,20 +8,16 @@ permissions:
 jobs:
   lab:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - name: Install pinned WebKit
-        run: |
+      - run: |
           python3 -m venv /tmp/pc-probe
           /tmp/pc-probe/bin/pip install playwright==1.66.0
           /tmp/pc-probe/bin/playwright install webkit
-      - name: Compare actual WebKit physical footprints on same runner
-        run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_footprint_lab.py
+      - run: /tmp/pc-probe/bin/python wiiu/source/tools/apple_freeze_inspector_test.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: apple-physical-footprints
-          path: |
-            pressure-*.json*
-            footprint-*.json*
+          name: freeze-inspector-result
+          path: freeze-inspector-result.json
