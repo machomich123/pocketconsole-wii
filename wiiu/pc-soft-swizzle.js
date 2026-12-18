@@ -174,6 +174,14 @@ function pcInstallSwizzle(device){
  }
  wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,nativeDesc(desc)),desc);});
  wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
+  // Explicit layouts let the pass resolve a depth-only pipeline at its first draw.
+  // Keep the fragment shader intact for discard and depth writes.
+  if(Module.pcQueueGuard && lazy && !serial && desc.layout && desc.layout!=="auto" &&
+     desc.depthStencil && desc.fragment?.targets?.length===0){
+   deferred++;
+   if(trace)log("depth deferred "+signature(desc));
+   return Promise.resolve(remember({},desc,true));
+  }
   const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
    return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc));};
   if(serial){

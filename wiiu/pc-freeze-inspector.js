@@ -11,13 +11,22 @@ function pcMakeFreezeTracker(shared,emit,clock=()=>Date.now(),schedule=setInterv
  function remember(v){recent.push(v);if(recent.length>8)recent.shift();}
  function startFuture(id,kind,detail){const f={id,kind,detail,at:clock(),phase:'native-pending'};pending.set(id,f);}
  function nativeDone(id,status){const f=pending.get(id);if(f){f.phase='callback';f.status=status;f.nativeMs=age(f.at);}}
- function finishFuture(id){const f=pending.get(id);if(f){remember({id,kind:f.kind,ms:age(f.at),status:f.status||'settled',nativeMs:f.nativeMs});pending.delete(id);}}
+ let lastSlow=null;
+ function finishFuture(id){
+  const f=pending.get(id);if(!f)return;
+  const result={id,kind:f.kind,ms:age(f.at),status:f.status||'settled',nativeMs:f.nativeMs};
+  remember(result);pending.delete(id);
+  if(f.kind==='renderPipeline' && result.ms>=250){
+   lastSlow={...result,detail:f.detail};
+   heartbeat();
+  }
+ }
  function waitBegin(ids,timeout){if(timeout!==null&&timeout<100)return null;const prev=wait;wait={ids:ids.slice(0,8),at:clock(),timeout};put(6,stamp());put(5,ids[0]||0);return {prev};}
  function waitEnd(token){if(!token)return;wait=token.prev;put(5,wait?.ids[0]||0);put(6,wait?.at||0);}
  function submitted(){put(7,++submits);}
  function fenceBegin(){fence={serial:submits,at:clock()};put(9,stamp());put(10,submits);return fence;}
  function fenceEnd(f,ok){if(ok){completed=Math.max(completed,f.serial);put(8,completed);}if(fence===f){fence=null;put(9,0);put(10,0);}remember({kind:'queue-probe',serial:f.serial,ms:age(f.at),status:ok?'ok':'rejected'});}
- function snapshot(){return {seq:++seq,active:active?{...active,ms:age(active.at)}:null,wait:wait?{ids:wait.ids,ms:age(wait.at),timeout:wait.timeout}:null,pending:[...pending.values()].sort((x,y)=>x.at-y.at).slice(0,8).map(x=>({...x,ms:age(x.at)})),pendingCount:pending.size,recent:recent.slice(),submits,completed,fence:fence?{serial:fence.serial,ms:age(fence.at)}:null,counts:{...counts}};}
+ function snapshot(){return {seq:++seq,lastSlow,active:active?{...active,ms:age(active.at)}:null,wait:wait?{ids:wait.ids,ms:age(wait.at),timeout:wait.timeout}:null,pending:[...pending.values()].sort((x,y)=>x.at-y.at).slice(0,8).map(x=>({...x,ms:age(x.at)})),pendingCount:pending.size,recent:recent.slice(),submits,completed,fence:fence?{serial:fence.serial,ms:age(fence.at)}:null,counts:{...counts}};}
  function heartbeat(){put(4,stamp());emit('freezeWorker',snapshot());}
  function capture(item){if(batch.length<4096)batch.push(item);else dropped++;}
  function flushCapture(){if(batch.length||dropped){emit('gpuOps',{submit:submits,ops:batch,dropped});batch=[];dropped=0;}}
