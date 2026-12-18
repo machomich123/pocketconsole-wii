@@ -311,7 +311,6 @@ function pcInstallFreezeTracker(device,track,capture){
  wrap(device.queue,'writeTexture','upload',(_,args)=>record(['writeTexture',id(args[0].texture),shape(args[3]),args[1].byteLength]));wrap(device.queue,'writeBuffer','upload',(_,args)=>record(['writeBuffer',id(args[0]),args[1],args[4]??args[2].byteLength??null]));wrap(device.queue,'submit','submit',()=>{track.submitted();track.flushCapture();});
 }
 
-// JSPI may suspend at texture creation only outside an acquired canvas frame.
 // Only Cemu's private stagingTmp handles can take this route. A CPU write
 // snapshots its bytes immediately. GPU-only copies remain encoder ordered.
 function pcRaceTransfer(device, report) {
@@ -438,6 +437,7 @@ function pcRaceTransfer(device, report) {
   };
 }
 
+// JSPI may suspend at texture creation only outside an acquired canvas frame.
 function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750) {
   // Opt-in, once per session. Keep transfers, clears and synchronization intact.
   const probe = typeof Module !== "undefined" && Module.pcDrawProbe
