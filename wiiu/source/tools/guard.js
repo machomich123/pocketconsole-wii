@@ -1,0 +1,133 @@
+// JSPI may suspend at texture creation only outside an acquired canvas frame.
+function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750) {
+  const queue = device.queue, submit = queue.submit.bind(queue);
+  let submitted = 0, completed = 0, waits = 0, maxAhead = 0, pending = null;
+  let lost = false, disabled = false, timeouts = 0, acquired = false, skipped = 0;
+  let checkpoints = 0, waitDrains = 0, taskYields = 0, lastYield = 0;
+  let candidates = 0, batch = 0, pauses = 0, batchStart = 0, peakBatch = 0;
+  let allocationYields = 0, canvasSkips = 0;
+  // Use the same estimates as PCLOG. Only pace the loading window following
+  // a fast series of small allocations. Never wait on an unsubmitted encoder.
+  const bytes=d=>{
+  const s=d.size, w=Number(s.width??s[0]??1),h=Number(s.height??s[1]??1),z=Number(s.depthOrArrayLayers??s[2]??1);
+  const format=String(d.format||"");let block=1,bpp=4;
+  if(/^bc[14]/.test(format)){block=4;bpp=8;}else if(/^bc/.test(format)){block=4;bpp=16;}
+  else if(/^r8/.test(format))bpp=1;else if(/^rg8|^r16/.test(format))bpp=2;else if(/^rgba16|^rg32/.test(format))bpp=8;else if(/^rgba32/.test(format))bpp=16;
+  let total=0;for(let i=0;i<(d.mipLevelCount||1);i++)total+=Math.ceil(Math.max(1,w>>i)/block)*Math.ceil(Math.max(1,h>>i)/block)*(d.dimension==="3d"?Math.max(1,z>>i):z)*bpp*(d.sampleCount||1);
+  return total;
+ };
+  let until=0, sinceBreak=0, byteBreaks=0, loadFences=0, loadBytes=0;
+  let largest=0, lastSerial=0;
+  function checkpoint(handle) {
+    sinceBreak=0;
+    lastSerial=submitted;
+    const wait=drain();
+    if (wait) loadFences++;
+    const pause=()=>new Promise(resolve=>setTimeout(resolve,16,handle));
+    return wait ? wait.then(pause) : pause();
+  }
+  function texture(desc, handle) {
+    if (until && performance.now()<until && handle!==undefined && !lost) {
+      const n=bytes(desc);
+      loadBytes+=n;
+      sinceBreak+=n;
+      largest=Math.max(largest,sinceBreak);
+      if (!acquired && sinceBreak>=8388608) {
+        byteBreaks++;
+        return checkpoint(handle);
+      }
+    }
+    if (desc.format !== "rg11b10ufloat" || desc.dimension !== "2d" ||
+        desc.usage !== 23 || desc.size.width > 32 || desc.size.height > 32) return;
+    const now = performance.now();
+    if (!batch || now - batchStart > 500) {
+      batchStart = now;
+      batch = 0;
+    }
+    candidates++;
+    peakBatch = Math.max(peakBatch, ++batch);
+    // A large load can run thousands of allocations between renderer waits.
+    // Return the original Wasm handle after a task break, without waiting for a fence.
+    if (handle === undefined || batch < 64 || lost) return;
+    if (acquired) { canvasSkips++; return; }
+    batch = 0;
+    allocationYields++;
+    until=now+5000;
+    lastSerial=submitted;
+    sinceBreak=0;
+    return new Promise(resolve => setTimeout(resolve, 16, handle));
+  }
+  function disable(reason) {
+    disabled = true;
+    pending?.release();
+    emit(reason);
+  }
+  device.lost.then(info => {
+    lost = true;
+    disable("lost " + info.reason);
+  }, () => disable("device loss notification failed"));
+
+  queue.submit = function(...args) {
+    const result = submit(...args);
+    submitted++;
+    maxAhead = Math.max(maxAhead, submitted - completed);
+    acquired = false;
+    return result;
+  };
+
+  function drain() {
+    if (disabled || submitted - completed < limit) return;
+    if (acquired) { skipped++; return; }
+    if (pending) return pending.promise;
+    const serial = submitted;
+    waits++;
+    let release;
+    const promise = new Promise(resolve => { release = resolve; });
+    pending = {promise, release};
+    const timer = setTimeout(() => {
+      timeouts++;
+      disable("timeout at " + serial);
+    }, timeoutMs);
+    promise.then(() => { clearTimeout(timer); pending = null; });
+    try {
+      queue.onSubmittedWorkDone().then(() => {
+        completed = serial;
+        // Resume pacing only after real completion of the overdue fence.
+        if (!lost) disabled = false;
+        release();
+      }, () => disable("rejected at " + serial));
+    } catch {
+      disable("unavailable at " + serial);
+    }
+    return promise;
+  }
+  return {
+    texture,
+    drain,
+    afterWait() {
+      checkpoints++;
+      if (until && !acquired && !lost && submitted-lastSerial>=8 && performance.now()<until) {
+        waitDrains++;
+        return checkpoint();
+      }
+      // Keep ordinary frame presentation off the extra wait path.
+      if (acquired || lost || batch < 96 || performance.now() - batchStart > 500) return;
+      batch = 0;
+      pauses++;
+      const wait = drain();
+      if (wait) {
+        waitDrains++;
+        return wait.then(() => new Promise(resolve => setTimeout(resolve, 16)));
+      }
+      // An overdue fence must not prevent the worker from servicing tasks.
+      if (disabled && submitted - lastYield >= 4) {
+        taskYields++;
+        lastYield = submitted;
+        return new Promise(resolve => setTimeout(resolve, 16));
+      }
+      return new Promise(resolve => setTimeout(resolve, 16));
+    },
+    acquire() { acquired = true; },
+    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+  };
+}
