@@ -1,0 +1,114 @@
+// Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
+// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures in 460ms.
+function pcInstallTexPool(device, report = null, { maxPerKey = 96, maxTotal = 512 } = {}) {
+  const makeTexture = device.createTexture.bind(device);
+  const q = device.queue;
+  const origSubmit = q.submit.bind(q);
+  const free = new Map();
+  const live = new WeakSet();
+  let retiring = [];
+  let disabled = false;
+  let totalHeld = 0;
+  const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, peakHeld: 0 };
+
+  function matchKey(d) {
+    if (!d || d.format !== "rg11b10ufloat" || d.usage !== 23) return null;
+    if ((d.dimension ?? "2d") !== "2d" || (d.mipLevelCount ?? 1) !== 1 || (d.sampleCount ?? 1) !== 1) return null;
+    const sz = d.size;
+    if (!sz) return null;
+    const w = sz.width ?? sz[0] ?? 0;
+    const h = sz.height ?? sz[1] ?? 0;
+    const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
+    if (w < 1 || w > 32 || h < 1 || h > 32 || z < 1 || z > 5) return null;
+    return `${w}x${h}x${z}`;
+  }
+
+  function destroyAll() {
+    disabled = true;
+    for (const item of retiring) {
+      try { item.origDestroy(); } catch {}
+    }
+    retiring = [];
+    for (const list of free.values()) {
+      for (const item of list) {
+        try { item.origDestroy(); } catch {}
+      }
+    }
+    free.clear();
+    totalHeld = 0;
+    stats.pooled = 0;
+  }
+
+  // Only recycle textures after the submit that may still reference them has completed on the GPU.
+  q.submit = commandBuffers => {
+    const res = origSubmit(commandBuffers);
+    if (!disabled && retiring.length) {
+      const batch = retiring;
+      retiring = [];
+      q.onSubmittedWorkDone().then(() => {
+        if (disabled) {
+          for (const item of batch) {
+            try { item.origDestroy(); } catch {}
+          }
+          return;
+        }
+        for (const item of batch) {
+          let list = free.get(item.key);
+          if (!list) { list = []; free.set(item.key, list); }
+          if (list.length >= maxPerKey) {
+            totalHeld--;
+            stats.evicted++;
+            try { item.origDestroy(); } catch {}
+          } else {
+            list.push(item);
+            stats.pooled++;
+          }
+        }
+        if (report) report({ ...stats });
+      }, () => {
+        for (const item of batch) {
+          try { item.origDestroy(); } catch {}
+        }
+        destroyAll();
+      });
+    }
+    return res;
+  };
+
+  device.createTexture = d => {
+    const key = disabled ? null : matchKey(d);
+    if (key) {
+      const list = free.get(key);
+      if (list && list.length) {
+        const item = list.pop();
+        totalHeld--;
+        stats.pooled--;
+        stats.hits++;
+        live.add(item.tex);
+        if (report && (stats.hits <= 5 || stats.hits % 64 === 0)) report({ ...stats });
+        return item.tex;
+      }
+    }
+    const tex = makeTexture(d);
+    if (!key) return tex;
+    stats.misses++;
+    live.add(tex);
+    const origDestroy = tex.destroy.bind(tex);
+    tex.destroy = () => {
+      if (!live.has(tex)) return;
+      live.delete(tex);
+      const list = free.get(key);
+      if (disabled || totalHeld >= maxTotal || (list && list.length >= maxPerKey)) {
+        stats.evicted++;
+        origDestroy();
+        return;
+      }
+      totalHeld++;
+      if (totalHeld > stats.peakHeld) stats.peakHeld = totalHeld;
+      retiring.push({ tex, key, origDestroy });
+    };
+    return tex;
+  };
+
+  return { stats: () => ({ ...stats }), destroyAll };
+}
