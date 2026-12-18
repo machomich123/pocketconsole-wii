@@ -1128,6 +1128,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcAttachmentFix: query.has("attachmentfix"),
     pcSerialCompile: query.has("serialcompile"),
     pcBindingFix: query.has("bindingfix"),
+    pcTransfer: query.has("transfer") && query.has("raceprofile") && /^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||"")),
     pcDrawProbe: query.has("drawprobe") && query.has("raceprofile"),
     pcQueueGuard: query.has("queueguard") || query.has("drawprobe"),
     pcRetireAfterFence: query.has("retireafterfence"),
