@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const read = name => readFileSync(new URL('../../' + name, import.meta.url), 'utf8');
 const source = read('pc-queue-guard.js');
 assert.ok(read('build/cemu_web-mobile.js').includes(source.trim()));
-const install = vm.runInNewContext(source + '\npcInstallQueueGuard', {setTimeout, clearTimeout});
+const install = vm.runInNewContext(source + '\npcInstallQueueGuard', {setTimeout, clearTimeout, performance});
 for (const limit of [2, 4, 8]) {
   for (const mode of ['ok', 'timeout', 'lost', 'reject', 'throw']) {
     const loss = Promise.withResolvers(), fence = Promise.withResolvers();
@@ -59,20 +59,43 @@ async function step(id, timed = false) {
   assert.equal(await waitAny(id, 1, timed ? 4 : 0), id);
   assert.ok(!(id in futures));
 }
-for (let i = 1; i <= 33; i++) await step(i);
-assert.equal(guard.stats().waitDrains, 4);
-assert.equal(guard.stats().completed, 32);
-assert.equal(guard.stats().maxAhead, 8);
-for (let i = 34; i <= 40; i++) await step(i, true);
-assert.equal(guard.stats().checkpoints, 33);
+const shape = {format:'rg11b10ufloat', dimension:'2d', usage:23, size:{width:32,height:32}};
+function burst(n) {
+  for (let i = 0; i < n; i++) guard.texture(shape);
+}
+for (let i = 1; i <= 33; i++) {
+  guard.texture({...shape, usage:4});
+  await step(i);
+}
+assert.equal(guard.stats().pauses, 0);
+assert.equal(guard.stats().candidates, 0);
+burst(95);
+await step(34);
+assert.equal(guard.stats().pauses, 0);
+burst(1);
+await step(35, true);
+assert.equal(guard.stats().pauses, 0);
 guard.acquire();
-futures[41] = Promise.resolve(41);
-await waitAny(41, 1, 0);
-assert.equal(guard.stats().waitDrains, 4);
+futures[36] = Promise.resolve(36);
+await waitAny(36, 1, 0);
+assert.equal(guard.stats().pauses, 0);
+await step(37);
+assert.equal(guard.stats().waitDrains, 1);
+assert.equal(guard.stats().completed, 36);
+for (let i = 0; i < 27; i++) {
+  burst(96);
+  await step(38 + i);
+}
+burst(32);
+await step(65);
+assert.equal(guard.stats().candidates, 2720);
+assert.equal(guard.stats().pauses, 28);
+console.log('Simulated 2720 matching allocations', guard.stats());
 queue.onSubmittedWorkDone = () => new Promise(() => {});
-await step(42);
-await step(43);
+for (let i = 66; i < 74; i++) await step(i);
+burst(96);
+await step(74);
+burst(96);
+await step(75);
 assert.equal(guard.stats().timeouts, 1);
 assert.equal(guard.stats().taskYields, 1);
-assert.equal(guard.stats().completed, 32);
-console.log('PASS untimed wait pacing, timed bypass, canvas protection, overdue fence');
