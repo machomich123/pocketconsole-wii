@@ -37,7 +37,7 @@ function freezeSample(){
 }
 setInterval(freezeSample,1000);
 
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:37,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:38,started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -53,6 +53,7 @@ window.pcRunEvent=(type,data,force=false)=>{
 window.pcRunConfig=config=>{if(run){run.actualConfig=config;event("config",config,true)}};
 window.pcRunGpu=(kind,gpu)=>{
  if(!run)return;
+ if(kind==="drawProbe"){checkpoint(kind,gpu);return;}
  if(kind==="largeResource"){
   const entries=run.emergency?.largeResources?.data?.slice(-11)||[];
   entries.push({...gpu,ms:Math.round(performance.now()-base)});
@@ -82,7 +83,7 @@ window.pcShortReport=()=>{
  const milestones=(r.startup||[]).filter(x=>/First emulated frame|First game draw/.test(x.data)).map(x=>[x.ms,x.data]);
  const input=(r.inputs||[]).slice(-40).map(x=>[x.ms,x.data.key,+x.data.down,x.data.frame]);
  const fault=r.firstFault?{ms:r.firstFault.ms,data:String(r.firstFault.data).slice(0,350)}:null;
- const result={v:r.build,largeResources:e.largeResources?.data,timelineKeys:["ms","created","destroyed","estLiveMiB","submits","pipelines","presented"],timeline:e.timeline?.data,state:r.state,started:r.started,flags:Object.keys(r.config||{}),peaks:r.peaks,firstFault:fault,startup:milestones,lastStats:e.stats,lastMemory:e.memory,keys,gpu:[gpu(e.gpuActivity),gpu(e.gpuBurst)],burst:[g.windowMs,g.windowTextures,g.windowBytes],formats:g.formats,shapes:g.shapes,textureUse:g.textureUse,textureStack:g.textureStack,queueGuard:(e.gpuActivity?.ms>e.gpuBurst?.ms?e.gpuActivity.data.queueGuard:g.queueGuard)??e.gpuActivity?.data?.queueGuard,freeze:e.freezeMain,lastFreeze:e.freezeMain?.data?.flagged?undefined:e.lastFreeze,worker:e.freezeWorker,actualConfig:r.actualConfig,inputs:input,inputCount:(r.inputs||[]).length,visibility:(r.events||[]).filter(x=>x.type==="visibility").slice(-6).map(x=>[x.ms,x.data]),trace:[e.nativeBegin,e.nativeEnd,e.compileBegin,e.compileEnd].filter(Boolean),drains:(r.events||[]).filter(x=>/allocation drain|binding supported|binding converted|native views avoided/.test(String(x.data))).slice(-4).map(x=>[x.ms,x.data])};
+ const result={v:r.build,drawProbe:e.drawProbe,largeResources:e.largeResources?.data,timelineKeys:["ms","created","destroyed","estLiveMiB","submits","pipelines","presented"],timeline:e.timeline?.data,state:r.state,started:r.started,flags:Object.keys(r.config||{}),peaks:r.peaks,firstFault:fault,startup:milestones,lastStats:e.stats,lastMemory:e.memory,keys,gpu:[gpu(e.gpuActivity),gpu(e.gpuBurst)],burst:[g.windowMs,g.windowTextures,g.windowBytes],formats:g.formats,shapes:g.shapes,textureUse:g.textureUse,textureStack:g.textureStack,queueGuard:(e.gpuActivity?.ms>e.gpuBurst?.ms?e.gpuActivity.data.queueGuard:g.queueGuard)??e.gpuActivity?.data?.queueGuard,freeze:e.freezeMain,lastFreeze:e.freezeMain?.data?.flagged?undefined:e.lastFreeze,worker:e.freezeWorker,actualConfig:r.actualConfig,inputs:input,inputCount:(r.inputs||[]).length,visibility:(r.events||[]).filter(x=>x.type==="visibility").slice(-6).map(x=>[x.ms,x.data]),trace:[e.nativeBegin,e.nativeEnd,e.compileBegin,e.compileEnd].filter(Boolean),drains:(r.events||[]).filter(x=>/allocation drain|binding supported|binding converted|native views avoided/.test(String(x.data))).slice(-4).map(x=>[x.ms,x.data])};
  return "PCLOG 1 "+JSON.stringify(result);
 };
 window.pcRunFail=reason=>{if(run){run.state="failed";if(!run.firstFault)run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};

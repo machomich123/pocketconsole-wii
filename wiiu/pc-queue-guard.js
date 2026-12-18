@@ -1,5 +1,28 @@
 // JSPI may suspend at texture creation only outside an acquired canvas frame.
 function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750) {
+  // Opt-in, once per session. Keep transfers, clears and synchronization intact.
+  const probe = typeof Module !== "undefined" && Module.pcDrawProbe
+    ? {phase:"armed", skipped:0, indexed:0, rapid:0} : null;
+  const frames = () => typeof pcPresenter === "undefined" ? 0 : pcPresenter?.stats.presented || 0;
+  let windowStart = 0;
+  function record(phase, now) {
+    probe.phase = phase;
+    probe.frame = frames();
+    probe.elapsed = Math.round(now - probe.start);
+    Module["print"]?.("[PCPROFILE] " + JSON.stringify({kind:"drawProbe",profile:probe}));
+  }
+  function skipDraw(indexed) {
+    if (probe?.phase !== "active" && probe?.phase !== "skipping") return false;
+    const now = performance.now();
+    if (frames() - probe.firstFrame >= 3 || now - probe.start >= 8000 || lost) {
+      record("resumed", now);
+      return false;
+    }
+    probe.skipped++;
+    if (indexed) probe.indexed++;
+    if (probe.skipped === 1 || probe.skipped % 512 === 0) record("skipping", now);
+    return true;
+  }
   const queue = device.queue, submit = queue.submit.bind(queue);
   let submitted = 0, completed = 0, waits = 0, maxAhead = 0, pending = null;
   let lost = false, disabled = false, timeouts = 0, acquired = false, skipped = 0;
@@ -45,6 +68,17 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       batch = 0;
     }
     candidates++;
+    if (probe?.phase === "armed" && frames() >= 300) {
+      if (!probe.rapid || now - windowStart > 2000) {
+        windowStart = now;
+        probe.rapid = 0;
+      }
+      if (++probe.rapid >= 512) {
+        probe.firstFrame = frames();
+        probe.start = now;
+        record("active", now);
+      }
+    }
     peakBatch = Math.max(peakBatch, ++batch);
     // A large load can run thousands of allocations between renderer waits.
     // Return the original Wasm handle after a task break, without waiting for a fence.
@@ -102,7 +136,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     return promise;
   }
   return {
-    texture,
+    texture, skipDraw,
     beforeTexture(desc) {
       if (!until || performance.now() >= until || acquired || disabled || lost ||
           bytes(desc) < 4194304 || submitted === completed) return;
@@ -138,6 +172,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }
