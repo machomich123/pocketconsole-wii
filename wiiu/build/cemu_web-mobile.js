@@ -315,9 +315,8 @@ function pcInstallFreezeTracker(device,track,capture){
 function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750) {
   // Opt-in, once per session. Keep transfers, clears and synchronization intact.
   const probe = typeof Module !== "undefined" && Module.pcDrawProbe
-    ? {phase:"armed", skipped:0, indexed:0, rapid:0} : null;
+    ? {phase:"armed", skipped:0, indexed:0} : null;
   const frames = () => typeof pcPresenter === "undefined" ? 0 : pcPresenter?.stats.presented || 0;
-  let windowStart = 0;
   function record(phase, now) {
     probe.phase = phase;
     probe.frame = frames();
@@ -381,17 +380,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       batch = 0;
     }
     candidates++;
-    if (probe?.phase === "armed" && frames() >= 300) {
-      if (!probe.rapid || now - windowStart > 2000) {
-        windowStart = now;
-        probe.rapid = 0;
-      }
-      if (++probe.rapid >= 512) {
-        probe.firstFrame = frames();
-        probe.start = now;
-        record("active", now);
-      }
-    }
     peakBatch = Math.max(peakBatch, ++batch);
     // A large load can run thousands of allocations between renderer waits.
     // Return the original Wasm handle after a task break, without waiting for a fence.
@@ -451,6 +439,20 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
   return {
     texture, skipDraw,
     beforeTexture(desc) {
+      // V38's small texture burst also occurs in the menu. Match the large
+      // race atlas before allocation, independent of frame rate or menu time.
+      if (probe?.phase === "armed" && desc.format === "bc1-rgba-unorm" &&
+          desc.usage === 7 && (desc.mipLevelCount ?? 1) === 1) {
+        const size = desc.size;
+        const width = size.width ?? size[0];
+        const height = size.height ?? size[1];
+        if (height === 4096 && (width === 4092 || width === 4076)) {
+          probe.trigger = [desc.format,width,height,submitted];
+          probe.firstFrame = frames();
+          probe.start = performance.now();
+          record("active", probe.start);
+        }
+      }
       if (!until || performance.now() >= until || acquired || disabled || lost ||
           bytes(desc) < 4194304 || submitted === completed) return;
       const target = submitted;

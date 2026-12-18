@@ -9,7 +9,7 @@ const draws=runtime.match(/function _wgpuRenderPassEncoderDraw(?:Indexed)?\([^}]
 assert.equal(draws.length,2);
 for (const mode of ['off','frames','timeout']) {
   let now=0, calls=0, submits=0;
-  const phases=[],stats={presented:299};
+  const phases=[],stats={presented:1135};
   const pass={draw(){calls++},drawIndexed(){calls++}};
   const device={queue:{submit(){submits++}},lost:new Promise(()=>{})};
   const ctx=vm.createContext({Module:{pcDrawProbe:mode!=='off',print:s=>phases.push(JSON.parse(s.slice(12)).profile.phase)},
@@ -19,14 +19,27 @@ for (const mode of ['off','frames','timeout']) {
   const batch=async n=>{for(let i=0;i<n;i++)await ctx.pcQueueGuard.texture(shape,i)};
   const draw=()=>{ctx._wgpuRenderPassEncoderDraw(1,3,1,0,0);ctx._wgpuRenderPassEncoderDrawIndexed(1,3,1,0,0,0)};
   await batch(512);draw();assert.equal(calls,2);
-  stats.presented=3130;
-  await batch(511);draw();assert.equal(calls,4);
-  await batch(1);draw();device.queue.submit([]);
+  stats.presented=1138;
+  now=11739;
+  draw();assert.equal(calls,4);
+  assert.deepEqual(phases,[]);
+  stats.presented=2967;
+  now=46018;
+  const atlas=width=>({format:"bc1-rgba-unorm",usage:7,size:{width,height:4096},mipLevelCount:1});
+  ctx.pcQueueGuard.beforeTexture(atlas(4096));
+  assert.deepEqual(phases,[]);
+  ctx.pcQueueGuard.beforeTexture(atlas(4092));
+  now=46043;
+  ctx.pcQueueGuard.beforeTexture(atlas(4076));
+  now=46468;
+  ctx.pcQueueGuard.beforeTexture({format:"depth32float",usage:23,size:[2048,2048]});
+  if(mode!=="off")assert.equal(ctx.pcQueueGuard.stats().drawProbe.firstFrame,2967);
+  draw();device.queue.submit([]);
   assert.equal(submits,1);
   assert.equal(calls,mode==='off'?6:4);
-  if(mode==='frames')stats.presented+=3;else now=8001;
-  draw();await batch(512);draw();
+  if(mode==='frames')stats.presented+=3;else now+=8001;
+  draw();ctx.pcQueueGuard.beforeTexture(atlas(4092));draw();
   assert.equal(calls,mode==='off'?10:8);
   assert.deepEqual(phases,mode==='off'?[]:['active','skipping','resumed']);
 }
-console.log('PASS V38 draw imports, opt-in, submissions, recovery and one-shot');
+console.log('PASS V39 draw imports, opt-in, submissions, recovery and one-shot');
