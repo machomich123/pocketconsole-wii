@@ -30,7 +30,7 @@ function pcInstallMipDrop(device, report = null) {
     const usage = d?.usage ?? 0;
     const dim = d?.dimension ?? "2d";
     const samples = d?.sampleCount ?? 1;
-    const isBC = /^bc[1237]/.test(fmt);
+    const isBC = /^bc[1-7]/.test(fmt);
     if (isBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
@@ -39,8 +39,9 @@ function pcInstallMipDrop(device, report = null) {
       const align = isBC ? 4 : 1;
       const maxDim = Math.max(w, h);
       let want = 0;
-      if (maxDim >= 512 && mips >= 3) want = 2;
-      else if (maxDim >= 256 && mips >= 2) want = 1;
+      if (maxDim >= 1024 && mips >= 4) want = 3;
+      else if (maxDim >= 256 && mips >= 3) want = 2;
+      else if (maxDim >= 128 && mips >= 2) want = 1;
       let drop = 0;
       for (let k = want; k >= 1; k--) {
         const div = align * (1 << k);
