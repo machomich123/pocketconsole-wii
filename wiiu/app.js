@@ -1129,6 +1129,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcSerialCompile: query.has("serialcompile"),
     pcBindingFix: query.has("bindingfix"),
     pcQueueGuard: query.has("queueguard"),
+    pcRetireAfterFence: query.has("retireafterfence"),
     pcViewless: query.has("viewless"),
     pcFreezeShared: window.pcFreezeShared,
     pcCaptureOps: location.hostname==="127.0.0.1"&&query.has("captureops","queueguard"),

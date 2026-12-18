@@ -91,6 +91,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips})
+    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }
