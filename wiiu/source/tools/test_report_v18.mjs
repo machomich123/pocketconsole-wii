@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,40);assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,41);assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,153.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));
@@ -19,7 +19,7 @@ assert.ok(!j.current.events.some(e=>String(e.data).includes("profiler spam")));
 assert.ok(el("#pcReportStatus").textContent.includes("Report copied"));assert.ok(copied.length<5000);
 console.log("PASS clipboard full report, peak memory, GPU activity, original config, first fault, startup retention, filtered repetitive profiling");
 
-const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,40);
+const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,41);
 
 ctx.location.search="?freezeinspect";ctx.pcRunStart();ctx.pcFreezeShared=new SharedArrayBuffer(64);const a=new Int32Array(ctx.pcFreezeShared);a[11]=1;a[4]=Date.now()|0;a[5]=42;a[6]=(Date.now()-9000)|0;
 ctx.pcRunStats({frames:100,fps:60,draws:2000});time+=10000;ctx.pcRunStats({frames:100,fps:0,draws:2000});ctx.pcFreezeCore('[WebGPU] readback forced 1 wait 9000 ms/s');ctx.pcRunGpu('freezeWorker',{pending:[{id:42,kind:'mapAsync'}]});timers[0]();let packet=JSON.parse(ctx.pcShortReport().slice(8));assert.equal(packet.freeze.data.flagged,true);assert.equal(packet.freeze.data.worker.waitId,42);assert.equal(packet.worker.data.pending[0].kind,'mapAsync');assert.equal(el('#pcFreezeStatus').hidden,false);
@@ -32,7 +32,7 @@ assert.equal(recent.length,8);
 assert.equal(recent[0][1],2);
 assert.equal(recent[7][3],1);
 assert.equal(recent[7][6],9);
-console.log("PASS bounded V40 allocation timeline");
+console.log("PASS bounded V41 allocation timeline");
 
 for(let i=0;i<15;i++)ctx.pcRunGpu("largeResource",{phase:"begin",bytes:4194304+i});
 const resources=JSON.parse(ctx.pcShortReport().slice(8)).largeResources;
