@@ -1,11 +1,12 @@
-// Only pause at renderer yields or completed untimed WebGPU waits, outside canvas acquisition and encoding.
+// JSPI may suspend at texture creation only outside an acquired canvas frame.
 function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750) {
   const queue = device.queue, submit = queue.submit.bind(queue);
   let submitted = 0, completed = 0, waits = 0, maxAhead = 0, pending = null;
   let lost = false, disabled = false, timeouts = 0, acquired = false, skipped = 0;
   let checkpoints = 0, waitDrains = 0, taskYields = 0, lastYield = 0;
   let candidates = 0, batch = 0, pauses = 0, batchStart = 0, peakBatch = 0;
-  function texture(desc) {
+  let allocationYields = 0, canvasSkips = 0;
+  function texture(desc, handle) {
     if (desc.format !== "rg11b10ufloat" || desc.dimension !== "2d" ||
         desc.usage !== 23 || desc.size.width > 32 || desc.size.height > 32) return;
     const now = performance.now();
@@ -15,6 +16,13 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     }
     candidates++;
     peakBatch = Math.max(peakBatch, ++batch);
+    // A large load can run thousands of allocations between renderer waits.
+    // Return the original Wasm handle after a task break, without waiting for a fence.
+    if (handle === undefined || batch < 64 || lost) return;
+    if (acquired) { canvasSkips++; return; }
+    batch = 0;
+    allocationYields++;
+    return new Promise(resolve => setTimeout(resolve, 16, handle));
   }
   function disable(reason) {
     disabled = true;
@@ -83,6 +91,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses})
+    stats: () => ({submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips})
   };
 }
