@@ -1,0 +1,67 @@
+// V35 final 290 ms: +133 textures, ~58 MiB net, 35 pipelines and 16 submits.
+// Synthetic descriptors; no copyrighted shaders or game assets.
+async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced']) {
+ const adapter=await navigator.gpu?.requestAdapter();
+ if(!adapter) throw Error('No WebGPU adapter');
+ const device=await adapter.requestDevice();
+ const code=`
+ @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+ return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0.,1.);}
+ override shade:f32=0.5;
+ @fragment fn fs()->@location(0) vec4f{return vec4f(shade,0.,0.,1.);}
+ `;
+ let lost=false;
+ device.lost.then(i=>{lost=true;if(i.reason!=='destroyed')report({type:'lost',reason:i.reason})});
+ function pipeline(i) {
+   const module=device.createShaderModule({code:code.replace('0.5;',String((i+1)/100)+';')});
+   return device.createRenderPipeline({layout:'auto',vertex:{module,entryPoint:'vs'},
+     fragment:{module,entryPoint:'fs',constants:{shade:i/35},targets:[{format:'rgba16float'}]},
+     depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'always'}});
+ }
+ async function fence() {
+   let timer;
+   try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise((_,reject)=>{
+     timer=setTimeout(()=>reject(Error('GPU timeout')),20000);
+   })]);}finally{clearTimeout(timer);}
+ }
+ for(const mode of modes) {
+   report({type:'start',mode});
+   const mixed=mode==='mixed'||mode==='paced',draw=mixed||mode==='draw';
+   device.pushErrorScope('validation');
+   const textures=[],pipes=[];
+   let bytes=0,submits=0;
+   function texture(width,height,format){
+     const t=device.createTexture({size:[width,height],format,usage:23});
+     textures.push(t);bytes+=width*height*(format==='rgba16float'?8:4);return t;
+   }
+   const color=draw?texture(256,256,'rgba16float').createView():null;
+   const depth=draw?texture(256,256,'depth32float').createView():null;
+   if(mode==='draw')pipes.push(pipeline(0));
+   const start=performance.now();
+   try{
+    for(let i=0;i<133;i++){
+     if(lost)throw Error('Device lost');
+     if((mixed||mode==='textures')&&i>= (draw?2:0)){
+       const side=i<75?384:256;
+       texture(side,side,'rgba8unorm').createView();
+     }
+     if((mixed||mode==='pipelines')&&i%4===0)pipes.push(pipeline(pipes.length));
+     if((mixed||mode==='pipelines')&&i===131)pipes.push(pipeline(34));
+     if(draw && i%8===7){
+       const enc=device.createCommandEncoder();
+       const pass=enc.beginRenderPass({colorAttachments:[{view:color,loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}],
+          depthStencilAttachment:{view:depth,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}});
+       pass.setPipeline(pipes.at(-1));pass.draw(3);pass.end();device.queue.submit([enc.finish()]);submits++;
+     }
+     if(mode==='paced'&&i%16===15){await fence();await new Promise(r=>setTimeout(r,16));}
+     else if(i%4===3){const delay=start+290*(i+1)/133-performance.now();if(delay>1)await new Promise(r=>setTimeout(r,delay));}
+    }
+    await fence();
+    const error=await device.popErrorScope();
+    if(error)throw Error(error.message);
+    report({type:'pass',mode,textures:textures.length,bytes,pipelines:pipes.length,submits,ms:Math.round(performance.now()-start)});
+   }finally{for(const t of textures)t.destroy();}
+ }
+ device.destroy();
+ return true;
+}
