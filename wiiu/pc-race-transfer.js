@@ -1,6 +1,10 @@
 // Only Cemu's private stagingTmp handles can take this route. A CPU write
 // snapshots its bytes immediately. GPU-only copies remain encoder ordered.
-function pcRaceTransfer(device, report) {
+function pcRaceTransfer(device, report, observe = null) {
+  let serial=0;
+  function mark(phase,bytes,part=0){
+    if(observe)observe({serial:++serial,phase,bytes,part});
+  }
   const unit = 16 * 1024 * 1024, side = 2048;
   const q = device.queue, states = new WeakMap(), fresh = new WeakSet();
   const stats = {direct:0, depth:0, avoided:0, fallback:0};
@@ -37,6 +41,7 @@ function pcRaceTransfer(device, report) {
   device.createBuffer = d => {
     if (d.label!=='stagingTmp' || d.usage!==12 || d.mappedAtCreation ||
         (d.size!==unit && d.size!==2*unit)) return alloc(d);
+    mark('staging',d.size);
     const s={desc:{...d}};
     const handle={size:d.size,usage:d.usage,label:d.label,destroy(){s.bytes=null;s.native?.destroy();}};
     states.set(handle,s);
@@ -47,7 +52,9 @@ function pcRaceTransfer(device, report) {
     if(!s)return write(b,off,data,start,n);
     if(!s.native && !off && !start && data.BYTES_PER_ELEMENT===1 &&
        (n??data.byteLength)===b.size && data.byteLength===b.size) {
+      mark('snapshot.begin',b.size);
       s.bytes=new Uint8Array(data);
+      mark('snapshot.end',b.size);
       return;
     }
     return write(real(s),off,data,start,n);
@@ -102,7 +109,9 @@ function pcRaceTransfer(device, report) {
          full(dst,size) && t.format==='r32float' && (t.usage&16)){
         const source=pending.src.texture;
         pending=null;
+        mark('depth.begin',unit);
         depthCopy(enc,source,t);
+        mark('depth.encoded',unit);
         stats.depth++;stats.avoided+=unit;report({...stats});return;
       }
       flush();
@@ -113,8 +122,10 @@ function pcRaceTransfer(device, report) {
         // Bound each upload to 1 MiB. The destination has never been exposed as a view.
         const pitch=layout.bytesPerRow, rows=1048576/pitch;
         for(let y=0;y<side;y+=rows) {
+          mark('stripe.begin',s.desc.size,1+y/rows);
           q.writeTexture({...dst,origin:[0,y,0]},s.bytes.subarray(y*pitch,(y+rows)*pitch),
             {bytesPerRow:pitch,rowsPerImage:rows},[side,rows,1]);
+          mark('stripe.returned',s.desc.size,1+y/rows);
         }
         s.bytes=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
       }

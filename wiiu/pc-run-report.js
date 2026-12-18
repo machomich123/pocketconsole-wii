@@ -59,7 +59,7 @@ window.pcRunGpu=(kind,gpu)=>{
   entries.push({...gpu,ms:Math.round(performance.now()-base)});
   checkpoint("largeResources",entries);return;
  }
- if(kind==="gpuOps"){if(typeof window.pcReplayTrace==="function"){try{window.pcReplayTrace({type:kind,ms:Math.round(performance.now()-base),data:gpu}).catch(()=>{})}catch{}}return;}
+ if(kind==="gpuOps"||kind==="transferStep"){if(typeof window.pcReplayTrace==="function"){try{window.pcReplayTrace({type:kind,ms:Math.round(performance.now()-base),data:gpu}).catch(()=>{})}catch{}}return;}
  if(kind==="freezeWorker"){freezeWorkerAt=performance.now();checkpoint(kind,gpu);return;}
  if(kind==="gpuBurst"){
   const timeline=run.emergency?.timeline?.data?.slice(-7)||[];

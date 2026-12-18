@@ -1134,7 +1134,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcRetireAfterFence: query.has("retireafterfence"),
     pcViewless: query.has("viewless"),
     pcFreezeShared: window.pcFreezeShared,
-    pcCaptureOps: location.hostname==="127.0.0.1"&&query.has("captureops","queueguard"),
+    pcCaptureOps: location.hostname==="127.0.0.1"&&query.has("captureops"),
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),

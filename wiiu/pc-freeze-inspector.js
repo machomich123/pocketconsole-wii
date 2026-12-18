@@ -1,7 +1,7 @@
 // Freeze diagnostics only: no timeout changes, fake completions or GPU resource substitution.
 // Shared status is readable by the UI even if the renderer cannot run another callback.
 function pcMakeFreezeTracker(shared,emit,clock=()=>Date.now(),schedule=setInterval){
- const a=new Int32Array(shared),pending=new Map(),recent=[];let wait=null,active=null,seq=0,submits=0,completed=0,fence=null,counts={},batch=[],dropped=0;
+ const a=new Int32Array(shared),pending=new Map(),recent=[];let wait=null,active=null,seq=0,submits=0,completed=0,fence=null,counts={},batch=[],part=0;
  const codes={texture:1,view:2,bindGroup:3,pipelineSync:4,pipelineAsync:5,submit:6,copy:7,pass:8,finish:9,map:10,upload:11,shader:12,buffer:13,drawBatch:14};
  const put=(i,v)=>Atomics.store(a,i,v|0),stamp=()=>clock()>>>0,age=t=>Math.max(0,clock()-t);
  function mark(op,start){put(1,start);put(0,op);}
@@ -28,8 +28,18 @@ function pcMakeFreezeTracker(shared,emit,clock=()=>Date.now(),schedule=setInterv
  function fenceEnd(f,ok){if(ok){completed=Math.max(completed,f.serial);put(8,completed);}if(fence===f){fence=null;put(9,0);put(10,0);}remember({kind:'queue-probe',serial:f.serial,ms:age(f.at),status:ok?'ok':'rejected'});}
  function snapshot(){return {seq:++seq,lastSlow,active:active?{...active,ms:age(active.at)}:null,wait:wait?{ids:wait.ids,ms:age(wait.at),timeout:wait.timeout}:null,pending:[...pending.values()].sort((x,y)=>x.at-y.at).slice(0,8).map(x=>({...x,ms:age(x.at)})),pendingCount:pending.size,recent:recent.slice(),submits,completed,fence:fence?{serial:fence.serial,ms:age(fence.at)}:null,counts:{...counts}};}
  function heartbeat(){put(4,stamp());emit('freezeWorker',snapshot());}
- function capture(item){if(batch.length<4096)batch.push(item);else dropped++;}
- function flushCapture(){if(batch.length||dropped){emit('gpuOps',{submit:submits,ops:batch,dropped});batch=[];dropped=0;}}
+ // Stream bounded chunks before submission. A partial tail is never a completed submit.
+ function capture(item){
+   batch.push(item);
+   if(batch.length===256) {
+     emit('gpuOps',{submit:submits+1,part:part++,final:false,ops:batch,dropped:0});
+     batch=[];
+   }
+ }
+ function flushCapture(){
+   if(batch.length||part) emit('gpuOps',{submit:submits,part,final:true,ops:batch,dropped:0});
+   batch=[];part=0;
+ }
  put(11,1);put(4,stamp());schedule(heartbeat,1000);
  return {op,startFuture,nativeDone,finishFuture,waitBegin,waitEnd,submitted,fenceBegin,fenceEnd,snapshot,heartbeat,capture,flushCapture};
 }

@@ -2,13 +2,32 @@
 import json
 import sys
 
-def find(stream):
-    textures = {}
+def completed_batches(stream):
+    pending = {}
     for line in stream:
         event = json.loads(line)
         if event['type'] != 'gpuOps':
             continue
-        batch = event['data']
+        d = event['data']
+        if 'part' not in d:
+            yield d
+            continue
+        key = d['submit']
+        parts = pending.setdefault(key, {})
+        if d['part'] in parts or d['dropped']:
+            raise ValueError(f'invalid chunk for submit {key}')
+        parts[d['part']] = d
+        if d['final']:
+            if sorted(parts) != list(range(d['part']+1)):
+                raise ValueError(f'missing chunk for submit {key}')
+            yield dict(d, ops=[op for i in range(len(parts)) for op in parts[i]['ops']])
+            del pending[key]
+    if pending:
+        raise ValueError(f'incomplete submission(s): {list(pending)}')
+
+def find(stream):
+    textures = {}
+    for batch in completed_batches(stream):
         buffers = {}
         writes = {}
         steps = []
