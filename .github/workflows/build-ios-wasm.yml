@@ -1,0 +1,92 @@
+name: Build iOS 1792 MiB Cemu WASM
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ninja & tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake python3 git perl
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Prepare workspace layout (Cemu + web + deps)
+        run: |
+          mkdir -p /tmp/cemu-build/deps
+          cp -r wiiu/source /tmp/cemu-build/web
+          cp -r wiiu/source/patches /tmp/cemu-build/patches
+          git clone https://github.com/cemu-project/Cemu.git /tmp/cemu-build/Cemu
+          cd /tmp/cemu-build/Cemu
+          git checkout a2c58d6c5950b9aab2c6593baa23bab1ceb90aa9
+          git submodule update --init dependencies/ZArchive dependencies/imgui
+          git apply --whitespace=nowarn /tmp/cemu-build/patches/cemu-web.patch
+
+      - name: Fetch and build deps (fmt, pugixml, zstd, glm, rapidjson, openssl, curl)
+        run: |
+          cd /tmp/cemu-build/deps
+          git clone --depth 1 --branch 10.2.1 https://github.com/fmtlib/fmt.git
+          git clone --depth 1 --branch v1.14 https://github.com/zeux/pugixml.git
+          git clone --depth 1 --branch v1.5.6 https://github.com/facebook/zstd.git
+          git clone --depth 1 --branch 1.0.1 https://github.com/g-truc/glm.git
+          git clone --depth 1 https://github.com/Tencent/rapidjson.git
+          git clone --depth 1 --branch curl-8_7_1 https://github.com/curl/curl.git
+          git clone --depth 1 --branch openssl-3.2.1 https://github.com/openssl/openssl.git
+          cd openssl
+          emconfigure ./Configure linux-generic32 no-asm no-threads no-shared no-dso no-engine no-tests -pthread -msimd128 -fwasm-exceptions
+          emmake make -j$(nproc) build_generated libcrypto.a libssl.a
+
+      - name: Patch C++ memory layout to 1,792 MiB (256 MiB host + 512 MiB neg + 1,024 MiB code/768 MiB MEM2)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1. MemMapperWeb.cpp: host=256 MiB, base=768 MiB, initial=1792 MiB (256 MiB below iOS 2048 MiB limit!)
+          mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
+          s = mm.read_text()
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x30000000u")
+          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x10000000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70000000u")
+          mm.write_text(s)
+
+          # 2. CMakeLists.txt: INITIAL_MEMORY = 1879048192 (1792 MiB = 0x70000000), fixed max = 1792 MiB
+          cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
+          s = cm.read_text()
+          s = s.replace("-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
+                        "-sINITIAL_MEMORY=1879048192 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879048192")
+          cm.write_text(s)
+
+          # 3. Cemu MMU: shrink MEM2 from 0x40000000 (1024 MiB) to 0x30000000 (768 MiB, 0x10000000..0x40000000)
+          mmu = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
+          ms = mmu.read_text()
+          assert "0x40000000" in ms, "0x40000000 not found in MMU.cpp"
+          ms = ms.replace("0x40000000", "0x30000000")
+          mmu.write_text(ms)
+
+          # Also check coreinit_Memory.cpp for 0x50000000 / 0x40000000
+          ci = Path("/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_Memory.cpp")
+          cs = ci.read_text()
+          cs = cs.replace("0x50000000", "0x40000000")
+          ci.write_text(cs)
+          print("Patched C++ memory layout to 1,792 MiB OK")
+          PY
+
+      - name: Configure and build cemu_web
+        run: |
+          cd /tmp/cemu-build
+          emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+          ninja -C build-web cemu_web
+
+      - name: Upload 1792 MiB WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cemu-web-ios-1792m
+          path: |
+            /tmp/cemu-build/build-web/cemu_web.wasm
+            /tmp/cemu-build/build-web/cemu_web.js
