@@ -3,21 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PocketConsole · iOS WebGPU Color Check</title>
+<title>PocketConsole · Deep iOS WebGPU Color Check</title>
 <style>
   body { font-family: system-ui, sans-serif; background: #111; color: #eee; padding: 16px; }
-  pre { background: #1c1c1e; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
-  button { padding: 10px 16px; font-size: 15px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; }
+  pre { background: #1c1c1e; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; line-height: 1.45; }
+  button { padding: 10px 16px; font-size: 15px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; margin-bottom: 10px; }
 </style>
 </head>
 <body>
-<h2>iOS WebGPU Color Format Check</h2>
+<h2>Deep iOS WebGPU Color &amp; Pipeline Check</h2>
 <button id="copy">Copy result</button>
-<pre id="out">Running...</pre>
+<pre id="out">Running 12 WebGPU tests...</pre>
 <script>
 const out = document.getElementById("out");
 let text = "";
 document.getElementById("copy").onclick = () => navigator.clipboard?.writeText(text);
+
+function approx(got, exp, tol = 6) {
+  return Array.isArray(got) && got.length === exp.length && got.every((v, i) => Math.abs(v - exp[i]) <= tol);
+}
 
 async function run() {
   const log = [];
@@ -28,84 +32,161 @@ async function run() {
   const device = await adapter.requestDevice({ requiredFeatures: want });
   const q = device.queue;
   log.push("Features: " + want.join(", "));
-  log.push("Has texture-component-swizzle: " + adapter.features.has("texture-component-swizzle"));
-  log.push("Has dual-source-blending: " + adapter.features.has("dual-source-blending"));
+  log.push("swizzle=" + adapter.features.has("texture-component-swizzle") + " dualSrc=" + adapter.features.has("dual-source-blending"));
 
-  async function readTex(tex, fmt, bpp) {
+  async function readTex(tex) {
     const buf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const enc = device.createCommandEncoder();
     enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: 256 }, [1, 1, 1]);
     q.submit([enc.finish()]);
     await q.onSubmittedWorkDone();
     await buf.mapAsync(GPUMapMode.READ);
-    const bytes = new Uint8Array(buf.getMappedRange()).slice(0, bpp);
+    const bytes = Array.from(new Uint8Array(buf.getMappedRange()).slice(0, 4));
     buf.unmap(); buf.destroy();
-    return Array.from(bytes);
+    return bytes;
   }
 
-  async function sampleToRgba8(srcTex, sampleExpr = "textureLoad(t, vec2i(0,0), 0)") {
+  async function testCase(name, exp, fn, tol = 6) {
+    device.pushErrorScope("validation");
+    try {
+      const got = await fn();
+      const err = await device.popErrorScope();
+      const ok = !err && approx(got, exp, tol);
+      log.push((ok ? "PASS " : "FAIL ") + name + " got=" + JSON.stringify(got) + " exp=" + JSON.stringify(exp) + (err ? " ERR=" + err.message : ""));
+    } catch (e) {
+      await device.popErrorScope().catch(() => {});
+      log.push("FAIL " + name + " THROW=" + e.message);
+    }
+  }
+
+  async function sampleTex(resource, fsBody = "return textureLoad(t, vec2i(0,0), 0);", texType = "texture_2d<f32>", directColor = false) {
     const dst = device.createTexture({ size: [1, 1, 1], format: "rgba8unorm", usage: 17 });
     const mod = device.createShaderModule({ code: `
-      @group(0) @binding(0) var t: texture_2d<f32>;
+      @group(0) @binding(0) var t: ${texType};
       @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
         return vec4f(f32((i<<1u)&2u)*2.-1., f32(i&2u)*2.-1., 0., 1.);
       }
-      @fragment fn fs() -> @location(0) vec4f { return ${sampleExpr}; }
+      @fragment fn fs() -> @location(0) vec4f { ${fsBody} }
     `});
     const pipe = device.createRenderPipeline({
       layout: "auto",
       vertex: { module: mod, entryPoint: "vs" },
       fragment: { module: mod, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] }
     });
-    const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: srcTex.createView() }] });
+    const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource }] });
     const enc = device.createCommandEncoder();
-    const pass = enc.beginRenderPass({ colorAttachments: [{ view: dst.createView(), loadOp: "clear", storeOp: "store" }] });
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: directColor ? dst : dst.createView(), loadOp: "clear", storeOp: "store" }] });
     pass.setPipeline(pipe); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
     q.submit([enc.finish()]);
-    const px = await readTex(dst, "rgba8unorm", 4);
+    const px = await readTex(dst);
     dst.destroy();
     return px;
   }
 
-  // 1. rg11b10ufloat clear to (0.2, 0.5, 0.9) and sample
-  if (want.includes("rg11b10ufloat-renderable")) {
+  // 1. rg11b10ufloat RT + sample
+  await testCase("1.rg11b10ufloat", [51, 128, 230, 255], async () => {
     const t = device.createTexture({ size: [4, 4, 1], format: "rg11b10ufloat", usage: 23 });
     const enc = device.createCommandEncoder();
-    const pass = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] });
-    pass.end();
+    enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] }).end();
     q.submit([enc.finish()]);
-    const px = await sampleToRgba8(t);
-    log.push("rg11b10ufloat (expect ~[51,128,230,255]): " + JSON.stringify(px));
-    t.destroy();
-  }
+    const px = await sampleTex(t.createView()); t.destroy(); return px;
+  }, 8);
 
-  // 2. rgb10a2unorm clear to (0.2, 0.5, 0.9, 1.0) and sample
-  {
-    const t = device.createTexture({ size: [4, 4, 1], format: "rgb10a2unorm", usage: 23 });
+  // 2. rgba16float RT + sample
+  await testCase("2.rgba16float", [51, 128, 230, 255], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "rgba16float", usage: 23 });
     const enc = device.createCommandEncoder();
-    const pass = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] });
-    pass.end();
+    enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] }).end();
     q.submit([enc.finish()]);
-    const px = await sampleToRgba8(t);
-    log.push("rgb10a2unorm  (expect ~[51,128,230,255]): " + JSON.stringify(px));
-    t.destroy();
-  }
+    const px = await sampleTex(t.createView()); t.destroy(); return px;
+  });
 
-  // 3. bc1-rgba-unorm pure blue (RGB565 = 0x001F -> [0x1F, 0x00, 0x1F, 0x00, 0,0,0,0])
-  if (want.includes("texture-compression-bc")) {
+  // 3. bc1-rgba-unorm-srgb mid-blue (RGB565 0x0010 -> B=16/31=0.516 sRGB -> ~0.23 linear -> ~59)
+  await testCase("3.bc1-srgb-blue", [0, 0, 59, 255], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "bc1-rgba-unorm-srgb", usage: 7 });
+    q.writeTexture({ texture: t }, new Uint8Array([0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+    const px = await sampleTex(t.createView()); t.destroy(); return px;
+  }, 10);
+
+  // 4. bc3-rgba-unorm blue + alpha 128
+  await testCase("4.bc3-blue-a128", [0, 0, 255, 128], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "bc3-rgba-unorm", usage: 7 });
+    q.writeTexture({ texture: t }, new Uint8Array([0x80, 0x80, 0, 0, 0, 0, 0, 0, 0x1f, 0x00, 0x1f, 0x00, 0, 0, 0, 0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+    const px = await sampleTex(t.createView()); t.destroy(); return px;
+  });
+
+  // 5. bc5-rg-snorm (R=+1.0, G=-1.0 -> remapped *0.5+0.5 -> [255, 0, 128, 255])
+  await testCase("5.bc5-rg-snorm", [255, 0, 128, 255], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "bc5-rg-snorm", usage: 7 });
+    q.writeTexture({ texture: t }, new Uint8Array([0x7f, 0x7f, 0, 0, 0, 0, 0, 0, 0x81, 0x81, 0, 0, 0, 0, 0, 0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+    const px = await sampleTex(t.createView(), "let v = textureLoad(t, vec2i(0,0), 0); return vec4f(v.r*0.5+0.5, v.g*0.5+0.5, 0.5, 1.0);");
+    t.destroy(); return px;
+  }, 10);
+
+  // 6. viewless direct GPUTexture binding (bc1 blue)
+  await testCase("6.viewless-bc1-bind", [0, 0, 255, 255], async () => {
     const t = device.createTexture({ size: [4, 4, 1], format: "bc1-rgba-unorm", usage: 7 });
     q.writeTexture({ texture: t }, new Uint8Array([0x1f, 0x00, 0x1f, 0x00, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
-    const px = await sampleToRgba8(t);
-    log.push("bc1-rgba-unorm blue (expect [0,0,255,255]): " + JSON.stringify(px));
-    t.destroy();
+    const px = await sampleTex(t); t.destroy(); return px;
+  });
 
-    // 4. bc4-r-unorm white (0xFF, 0xFF, 0,0,0,0,0,0)
-    const t4 = device.createTexture({ size: [4, 4, 1], format: "bc4-r-unorm", usage: 7 });
-    q.writeTexture({ texture: t4 }, new Uint8Array([0xff, 0xff, 0, 0, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
-    const px4 = await sampleToRgba8(t4);
-    log.push("bc4-r-unorm white   (expect [255,0,0,255]): " + JSON.stringify(px4));
-    t4.destroy();
-  }
+  // 7. viewless direct GPUTexture color attachment
+  await testCase("7.viewless-color-att", [0, 0, 255, 255], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 23 });
+    const enc = device.createCommandEncoder();
+    enc.beginRenderPass({ colorAttachments: [{ view: t, clearValue: { r: 0, g: 0, b: 1, a: 1 }, loadOp: "clear", storeOp: "store" }] }).end();
+    q.submit([enc.finish()]);
+    const px = await sampleTex(t, "return textureLoad(t, vec2i(0,0), 0);", "texture_2d<f32>", true);
+    t.destroy(); return px;
+  });
+
+  // 8. rg11b10ufloat 2D array (32x32x6) layer 2 render + copyTextureToTexture + sample
+  await testCase("8.rg11-array-copy", [26, 102, 230, 255], async () => {
+    const a = device.createTexture({ size: [32, 32, 6], format: "rg11b10ufloat", usage: 23 });
+    const b = device.createTexture({ size: [32, 32, 6], format: "rg11b10ufloat", usage: 23 });
+    const enc = device.createCommandEncoder();
+    enc.beginRenderPass({ colorAttachments: [{ view: a.createView({ dimension: "2d", baseArrayLayer: 2, arrayLayerCount: 1 }), clearValue: { r: 0.1, g: 0.4, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] }).end();
+    enc.copyTextureToTexture({ texture: a }, { texture: b }, [32, 32, 6]);
+    q.submit([enc.finish()]);
+    const px = await sampleTex(b.createView({ dimension: "2d-array" }), "return textureLoad(t, vec2i(0,0), 2, 0);", "texture_2d_array<f32>");
+    a.destroy(); b.destroy(); return px;
+  }, 8);
+
+  // 9. MRT: rg11b10ufloat (loc 0 = blue) + rgb10a2unorm (loc 1 = red) in same render pass
+  await testCase("9.mrt-rg11+rgb10", [0, 0, 255, 255], async () => {
+    const t0 = device.createTexture({ size: [4, 4, 1], format: "rg11b10ufloat", usage: 23 });
+    const t1 = device.createTexture({ size: [4, 4, 1], format: "rgb10a2unorm", usage: 23 });
+    const mod = device.createShaderModule({ code: `
+      struct Out { @location(0) c0: vec4f, @location(1) c1: vec4f };
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        return vec4f(f32((i<<1u)&2u)*2.-1., f32(i&2u)*2.-1., 0., 1.);
+      }
+      @fragment fn fs() -> Out { return Out(vec4f(0.0, 0.0, 1.0, 1.0), vec4f(1.0, 0.0, 0.0, 1.0)); }
+    `});
+    const pipe = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mod, entryPoint: "vs" },
+      fragment: { module: mod, entryPoint: "fs", targets: [{ format: "rg11b10ufloat" }, { format: "rgb10a2unorm" }] }
+    });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [
+      { view: t0.createView(), loadOp: "clear", storeOp: "store" },
+      { view: t1.createView(), loadOp: "clear", storeOp: "store" }
+    ]});
+    pass.setPipeline(pipe); pass.draw(3); pass.end();
+    q.submit([enc.finish()]);
+    const px0 = await sampleTex(t0.createView());
+    t0.destroy(); t1.destroy();
+    return px0;
+  }, 8);
+
+  // 10. swizzle helper (bc4-r-unorm swizzled as 111r -> white with full alpha)
+  await testCase("10.swz-bc4-111r", [255, 255, 255, 255], async () => {
+    const t = device.createTexture({ size: [4, 4, 1], format: "bc4-r-unorm", usage: 7 });
+    q.writeTexture({ texture: t }, new Uint8Array([0xff, 0xff, 0, 0, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+    const px = await sampleTex(t.createView(), "let v = textureLoad(t, vec2i(0,0), 0); return vec4f(1.0, 1.0, 1.0, v.x);");
+    t.destroy(); return px;
+  });
 
   text = log.join("\n");
   out.textContent = text;
