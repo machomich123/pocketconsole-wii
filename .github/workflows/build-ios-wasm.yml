@@ -169,7 +169,16 @@ jobs:
           fs = fc.read_text()
           assert "FMT_CONSTEVAL consteval" in fs
           fc.write_text(fs.replace("FMT_CONSTEVAL consteval", "FMT_CONSTEVAL constexpr"))
-          print("Patched 1,696 MiB 32 MiB segment table layout OK")
+
+          # 5. Patch WebGPURenderer.cpp: enforce 256-byte minUniformBufferOffsetAlignment for iOS Safari Metal
+          wr = Path("/tmp/cemu-build/web/src/renderer/WebGPURenderer.cpp")
+          wrs = wr.read_text()
+          assert "m_uniformAlign = std::max<uint32>(adapterLimits.minUniformBufferOffsetAlignment, 16);" in wrs
+          wr.write_text(wrs.replace(
+              "m_uniformAlign = std::max<uint32>(adapterLimits.minUniformBufferOffsetAlignment, 16);",
+              "m_uniformAlign = std::max<uint32>(adapterLimits.minUniformBufferOffsetAlignment, 256);"
+          ))
+          print("Patched 1,728 MiB segment table + 256B uniform alignment OK")
           PY
 
       - name: Configure and build cemu_web
