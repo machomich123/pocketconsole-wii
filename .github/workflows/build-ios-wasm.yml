@@ -35,7 +35,7 @@ jobs:
           git clone --depth 1 --branch v1.14 https://github.com/zeux/pugixml.git
           git clone --depth 1 --branch v1.5.6 https://github.com/facebook/zstd.git
           git clone --depth 1 --branch 1.0.1 https://github.com/g-truc/glm.git
-          git clone --depth 1 --branch v1.1.0 https://github.com/Tencent/rapidjson.git
+          git clone --depth 1 https://github.com/Tencent/rapidjson.git
           git clone --depth 1 --branch curl-8_7_1 https://github.com/curl/curl.git
           git clone --depth 1 --branch openssl-3.2.1 https://github.com/openssl/openssl.git
           cd openssl
