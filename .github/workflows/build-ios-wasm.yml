@@ -133,6 +133,19 @@ jobs:
           cimt = cimt.replace("memset(memory_base + dst, val & 0xFF, size);", "memset(webGuestPtr(dst), val & 0xFF, size);")
           cim.write_text(cimt)
 
+          for rel, reps in [
+              ("Cemu/src/Cafe/HW/Latte/Core/LatteBufferData.cpp", [("memory_base + physicalAddr", "webGuestPtr(physicalAddr)")]),
+              ("Cemu/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp", [("memory_base + regShadowAddr", "webGuestPtr(regShadowAddr)")]),
+              ("Cemu/src/Cafe/OS/libs/coreinit/coreinit_GHS.cpp", [("memory_base + hCPU->gpr[3]", "webGuestPtr(hCPU->gpr[3])"), ("memory_base + tlsIndexAddr", "webGuestPtr(tlsIndexAddr)")]),
+              ("Cemu/src/Cafe/OS/libs/gx2/GX2_State.cpp", [("memory_base + hCPU->gpr[3]", "webGuestPtr(hCPU->gpr[3])"), ("memory_base + regAddr", "webGuestPtr(regAddr)")]),
+          ]:
+              fp = Path("/tmp/cemu-build") / rel
+              if fp.exists():
+                  ft = fp.read_text()
+                  for a, b in reps:
+                      ft = ft.replace(a, b)
+                  fp.write_text(ft)
+
           mc = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
           mct = mc.read_text()
           mct = mct.replace("return memory_base + physicalOffset;", "return webGuestPtr(physicalOffset);")
