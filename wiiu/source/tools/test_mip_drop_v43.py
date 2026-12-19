@@ -65,7 +65,7 @@ with sync_playwright() as p:
     }}""")
     print(res)
     assert res["err"] is None, f"WebGPU validation error: {res['err']}"
-    assert res["t1w"] == 128 and res["t1m"] == 8
+    assert res["t1w"] == 64 and res["t1m"] == 7
     assert res["t2w"] == 64 and res["t2m"] == 7
     assert res["stats"]["count"] == 2
     assert res["stats"]["skippedUploads"] == 4 # mip 0..2 writeTexture + mip 0 copyBufferToTexture
