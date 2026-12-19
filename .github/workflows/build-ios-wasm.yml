@@ -58,22 +58,23 @@ jobs:
           #   Total WASM = 0x6A000000 (1,696 MiB = 352 MiB BELOW iOS 2,048 MiB limit!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x1A000000u")
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x1C000000u")
           s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x0E000000u")
-          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x6A000000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x6C000000u")
 
           seg_table_code = """
           uint8* g_webSegBase[128] = { nullptr };
           static struct WebSegInit {
               WebSegInit() {
-                  for (uint32 i = 0; i < 40; i++) // 0x00..0x50 (Code + MEM2)
-                      g_webSegBase[i] = (uint8*)(0x1A000000u + (i << 25));
+                  for (uint32 i = 0; i < 40; i++) // 0x00..0x50 (Code + FULL 1,024 MiB MEM2)
+                      g_webSegBase[i] = (uint8*)(0x1C000000u + (i << 25));
                   g_webSegBase[0xE0 >> 1] = (uint8*)0x0E000000u; // 0xE0..0xE2 FGBUCKET
                   g_webSegBase[0xE2 >> 1] = (uint8*)0x10000000u; // 0xE2..0xE4 FGBUCKET
-                  g_webSegBase[0xE8 >> 1] = (uint8*)0x12000000u; // 0xE8..0xEA CODEGEN
+                  g_webSegBase[0xE8 >> 1] = (uint8*)0x12000000u; // 0xE8..0xEA TILINGAPERTURE
                   g_webSegBase[0xF4 >> 1] = (uint8*)0x14000000u; // 0xF4..0xF6 MEM1
-                  g_webSegBase[0xF8 >> 1] = (uint8*)0x16000000u; // 0xF8..0xFA SharedData
-                  g_webSegBase[0xFE >> 1] = (uint8*)0x18000000u; // 0xFE..0x100 OS
+                  g_webSegBase[0xF6 >> 1] = (uint8*)0x16000000u; // 0xF6..0xF8 RPLLOADER
+                  g_webSegBase[0xF8 >> 1] = (uint8*)0x18000000u; // 0xF8..0xFA SHARED_AREA
+                  g_webSegBase[0xFE >> 1] = (uint8*)0x1A000000u; // 0xFE..0x100 CORE_LC + HIGHMEM
               }
           } s_webSegInit;
           """
@@ -95,12 +96,13 @@ jobs:
               "extern uint8* g_webSegBase[128];\n"
               "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
               "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
-              "if (a >= 0x1A000000u && a < 0x6A000000u) return (uint32)(a - 0x1A000000u); "
+              "if (a >= 0x1C000000u && a < 0x6C000000u) return (uint32)(a - 0x1C000000u); "
               "if (a >= 0x0E000000u && a < 0x12000000u) return 0xE0000000u + (uint32)(a - 0x0E000000u); "
               "if (a >= 0x12000000u && a < 0x14000000u) return 0xE8000000u + (uint32)(a - 0x12000000u); "
               "if (a >= 0x14000000u && a < 0x16000000u) return 0xF4000000u + (uint32)(a - 0x14000000u); "
-              "if (a >= 0x16000000u && a < 0x18000000u) return 0xF8000000u + (uint32)(a - 0x16000000u); "
-              "if (a >= 0x18000000u && a < 0x1A000000u) return 0xFE000000u + (uint32)(a - 0x18000000u); "
+              "if (a >= 0x16000000u && a < 0x18000000u) return 0xF6000000u + (uint32)(a - 0x16000000u); "
+              "if (a >= 0x18000000u && a < 0x1A000000u) return 0xF8000000u + (uint32)(a - 0x18000000u); "
+              "if (a >= 0x1A000000u && a < 0x1C000000u) return 0xFE000000u + (uint32)(a - 0x1A000000u); "
               "return (uint32)(a - (uintptr_t)memory_base); }"
           )
           assert "extern uint8* memory_base;" in txt
@@ -145,7 +147,7 @@ jobs:
           s = cm.read_text()
           s = s.replace(
               "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-              "-sINITIAL_MEMORY=1778384896 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1778384896"
+              "-sINITIAL_MEMORY=1811939328 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1811939328"
           )
           s = s.replace(
               "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
