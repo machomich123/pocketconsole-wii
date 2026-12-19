@@ -1,0 +1,46 @@
+name: Apple Metal WebKit Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  webkit-metal-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check macOS & Safari/WebKit/Playwright environment
+        run: |
+          sw_vers
+          system_profiler SPDisplaysDataType | head -n 25
+          python3 --version
+          python3 -m pip install --quiet playwright
+          python3 -m playwright install webkit
+
+      - name: Run Apple Metal WebGPU 3D rg11b10ufloat vs rgba16float & color-check diagnostic
+        run: |
+          python3 - <<'PY'
+          import http.server, threading, time
+          from playwright.sync_api import sync_playwright
+
+          class H(http.server.SimpleHTTPRequestHandler):
+              def end_headers(self):
+                  for k, v in [("Cross-Origin-Opener-Policy","same-origin"),("Cross-Origin-Embedder-Policy","require-corp"),("Cross-Origin-Resource-Policy","same-origin")]:
+                      self.send_header(k, v)
+                  super().end_headers()
+              def log_message(self, *a): pass
+
+          srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+          port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+          with sync_playwright() as p:
+              b = p.webkit.launch(headless=True)
+              page = b.new_page()
+              page.goto(f"http://127.0.0.1:{port}/wiiu/color-check.html")
+              time.sleep(3)
+              print("=== WebKit color-check.html ===")
+              print(page.locator("#out").text_content())
+              b.close()
+          srv.shutdown()
+          PY
