@@ -85,7 +85,7 @@ jobs:
       - name: Configure and build cemu_web
         run: |
           cd /tmp/cemu-build
-          emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-DFMT_USE_CONSTEVAL=0"
+          emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-DFMT_USE_CONSTEVAL=0 -I$EMSDK/upstream/emscripten/system/lib/wasmfs"
           ninja -C build-web cemu_web
 
       - name: Upload 1792 MiB WASM artifact
