@@ -95,13 +95,33 @@ jobs:
               p = Path(fp)
               txt = p.read_text(errors="ignore")
               if "extern uint8* memory_base;" in txt and "memory_getPointerFromVirtualOffset" in txt:
-                  decl = "extern uint8* memory_base;\nextern uint8* g_webSegBase[128];\ninline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }"
+                  decl = (
+                      "extern uint8* memory_base;\n"
+                      "extern uint8* g_webSegBase[128];\n"
+                      "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
+                      "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
+                      "if (a >= 0x1A000000u && a < 0x6A000000u) return (uint32)(a - 0x1A000000u); "
+                      "if (a >= 0x0E000000u && a < 0x12000000u) return 0xE0000000u + (uint32)(a - 0x0E000000u); "
+                      "if (a >= 0x12000000u && a < 0x14000000u) return 0xE8000000u + (uint32)(a - 0x12000000u); "
+                      "if (a >= 0x14000000u && a < 0x16000000u) return 0xF4000000u + (uint32)(a - 0x14000000u); "
+                      "if (a >= 0x16000000u && a < 0x18000000u) return 0xF8000000u + (uint32)(a - 0x16000000u); "
+                      "if (a >= 0x18000000u && a < 0x1A000000u) return 0xFE000000u + (uint32)(a - 0x18000000u); "
+                      "return (uint32)(a - (uintptr_t)memory_base); }"
+                  )
                   txt = txt.replace("extern uint8* memory_base;", decl, 1)
                   txt = txt.replace("return memory_base + physicalOffset;", "return webGuestPtr(physicalOffset);")
                   txt = txt.replace("return memory_base + virtualOffset;", "return webGuestPtr(virtualOffset);")
                   txt = txt.replace("return reinterpret_cast<uint8*>(reinterpret_cast<uintptr_t>(memory_base) + static_cast<uintptr_t>(offset));", "return webGuestPtr(offset);")
                   txt = txt.replace("return *(betype<T>*)(memory_base + address);", "return *(betype<T>*)webGuestPtr(address);")
                   txt = txt.replace("*(betype<T>*)(memory_base + address) = value;", "*(betype<T>*)webGuestPtr(address) = value;")
+                  txt = txt.replace(
+                      "return (uint32)((const uint8*)ptr - memory_base);",
+                      "return webHostToGuest(ptr);"
+                  )
+                  txt = txt.replace(
+                      "#define MMU_IsInPPCMemorySpace(__ptr) ((const uint8*)(__ptr) >= memory_base && (const uint8*)(__ptr) < (memory_base + 0x100000000))",
+                      "#define MMU_IsInPPCMemorySpace(__ptr) ((uintptr_t)(__ptr) >= 0x0E000000u && (uintptr_t)(__ptr) < 0x6A000000u)"
+                  )
                   p.write_text(txt)
                   print("Patched segment table in", p)
                   patched_mem += 1
