@@ -81,8 +81,9 @@ jobs:
           # Translate memory_base + highGuestAddr (>= 0xFA000000) inside AllocateMemory via g_webSegBase
           s = s.replace(
               "if (baseAddr && size > 0 && IsInGuestWindow(baseAddr))",
-              "if (baseAddr && size > 0 && ((uintptr_t)baseAddr >= (GUEST_BASE + 0xE0000000u))) { uint32 ga = (uint32)((uintptr_t)baseAddr - GUEST_BASE); if (g_webSegBase[ga >> 25]) baseAddr = g_webSegBase[ga >> 25] + (ga & 0x1FFFFFFu); }\n\t\t\tif (baseAddr && size > 0 && IsInGuestWindow(baseAddr))"
+              "void* origBase = baseAddr;\n\t\t\tif (baseAddr && size > 0 && ((uintptr_t)baseAddr >= (GUEST_BASE + 0xE0000000u))) { uint32 ga = (uint32)((uintptr_t)baseAddr - GUEST_BASE); if (g_webSegBase[ga >> 25]) baseAddr = g_webSegBase[ga >> 25] + (ga & 0x1FFFFFFu); }\n\t\t\tif (baseAddr && size > 0 && IsInGuestWindow(baseAddr))"
           )
+          s = s.replace("return baseAddr;", "return origBase;", 1)
           mm.write_text(s)
 
           # 2. Patch Cemu's memory_getPointerFromVirtualOffset / memory_getPointerFromPhysicalOffset / memory_read / memory_write
