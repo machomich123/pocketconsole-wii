@@ -47,11 +47,11 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          # 1. MemMapperWeb.cpp: host=256 MiB, base=768 MiB, initial=1792 MiB (256 MiB below iOS 2048 MiB limit!)
+          # 1. MemMapperWeb.cpp: host=255.9 MiB, base=767.9 MiB, initial=1792 MiB (preserving 64 KiB top guard page!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x30000000u")
-          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x10000000u")
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x2FFF0000u")
+          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x0FFF0000u")
           s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70000000u")
           mm.write_text(s)
 
@@ -68,16 +68,19 @@ jobs:
           for pat in [
               "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.h",
               "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*Mem*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*Mem*.h",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_OS.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*.h",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/RPL/*.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/RPL/*.h",
+              "/tmp/cemu-build/Cemu/src/Cafe/System/*.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/System/*.h",
           ]:
               for fp in glob.glob(pat):
                   p = Path(fp)
                   txt = p.read_text(errors="ignore")
+                  if "MEM2" not in txt and "mem2" not in txt:
+                      continue
                   orig = txt
-                  # Replace MEM2 end (0x50000000) -> 0x40000000 and MEM2 size (0x40000000) -> 0x30000000 carefully
-                  # Use placeholder so 0x50000000 doesn't double-replace into 0x30000000!
                   txt = txt.replace("0x40000000", "0x30000000")
                   txt = txt.replace("0x50000000", "0x40000000")
                   if txt != orig:
