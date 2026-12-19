@@ -115,8 +115,14 @@ jobs:
 
           for mp in Path("/tmp/cemu-build/Cemu/src").rglob("MemPtr.h"):
               mpt = mp.read_text()
-              if "0x23FF0000u" in mpt:
-                  mp.write_text(mpt.replace("0x23FF0000u", "0x0E000000u"))
+              mpt = mpt.replace("extern uint8* memory_base;", decl, 1)
+              mpt = mpt.replace("0x23FF0000u", "0x0E000000u")
+              mpt = mpt.replace("m_value = (uint32)((uintptr_t)ptr - (uintptr_t)memory_base);", "m_value = webHostToGuest(ptr);")
+              mpt = mpt.replace(
+                  "return (T*)(m_value == 0 ? nullptr : reinterpret_cast<uint8*>(reinterpret_cast<uintptr_t>(memory_base) + static_cast<uintptr_t>((uint32)m_value)));",
+                  "return (T*)(m_value == 0 ? nullptr : webGuestPtr((uint32)m_value));"
+              )
+              mp.write_text(mpt)
 
           cim = Path("/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_Memory.cpp")
           cimt = cim.read_text()
