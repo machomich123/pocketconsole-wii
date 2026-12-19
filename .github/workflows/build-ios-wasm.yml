@@ -86,69 +86,58 @@ jobs:
           s = s.replace("return baseAddr;", "return origBase;", 1)
           mm.write_text(s)
 
-          # 2. Patch Cemu's memory_getPointerFromVirtualOffset / memory_getPointerFromPhysicalOffset / memory_read / memory_write
-          # in Memory.h to route high guest addresses (>= 0xE0000000) through g_webSegBase[addr >> 25]
+          # 2. Patch MMU.h, MMU.cpp, and PPCInterpreterImpl.cpp to route high guest addresses (>= 0xE0000000) through g_webSegBase
+          import glob, re
           mh = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.h")
-          # Check where memory_getPointerFromVirtualOffset is defined
-          import glob
-          patched_mem = 0
-          for fp in glob.glob("/tmp/cemu-build/Cemu/src/Cafe/**/*.h", recursive=True):
-              p = Path(fp)
-              txt = p.read_text(errors="ignore")
-              if "extern uint8* memory_base;" in txt and "memory_getPointerFromVirtualOffset" in txt:
-                  decl = (
-                      "extern uint8* memory_base;\n"
-                      "extern uint8* g_webSegBase[128];\n"
-                      "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
-                      "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
-                      "if (a >= 0x1A000000u && a < 0x6A000000u) return (uint32)(a - 0x1A000000u); "
-                      "if (a >= 0x0E000000u && a < 0x12000000u) return 0xE0000000u + (uint32)(a - 0x0E000000u); "
-                      "if (a >= 0x12000000u && a < 0x14000000u) return 0xE8000000u + (uint32)(a - 0x12000000u); "
-                      "if (a >= 0x14000000u && a < 0x16000000u) return 0xF4000000u + (uint32)(a - 0x14000000u); "
-                      "if (a >= 0x16000000u && a < 0x18000000u) return 0xF8000000u + (uint32)(a - 0x16000000u); "
-                      "if (a >= 0x18000000u && a < 0x1A000000u) return 0xFE000000u + (uint32)(a - 0x18000000u); "
-                      "return (uint32)(a - (uintptr_t)memory_base); }"
-                  )
-                  txt = txt.replace("extern uint8* memory_base;", decl, 1)
-                  txt = txt.replace("return memory_base + physicalOffset;", "return webGuestPtr(physicalOffset);")
-                  txt = txt.replace("return memory_base + virtualOffset;", "return webGuestPtr(virtualOffset);")
-                  txt = txt.replace("return reinterpret_cast<uint8*>(reinterpret_cast<uintptr_t>(memory_base) + static_cast<uintptr_t>(offset));", "return webGuestPtr(offset);")
-                  txt = txt.replace("return *(betype<T>*)(memory_base + address);", "return *(betype<T>*)webGuestPtr(address);")
-                  txt = txt.replace("*(betype<T>*)(memory_base + address) = value;", "*(betype<T>*)webGuestPtr(address) = value;")
-                  txt = txt.replace(
-                      "return (uint32)((const uint8*)ptr - memory_base);",
-                      "return webHostToGuest(ptr);"
-                  )
-                  txt = txt.replace(
-                      "#define MMU_IsInPPCMemorySpace(__ptr) ((const uint8*)(__ptr) >= memory_base && (const uint8*)(__ptr) < (memory_base + 0x100000000))",
-                      "#define MMU_IsInPPCMemorySpace(__ptr) ((uintptr_t)(__ptr) >= 0x0E000000u && (uintptr_t)(__ptr) < 0x6A000000u)"
-                  )
-                  p.write_text(txt)
-                  print("Patched segment table in", p)
-                  patched_mem += 1
-          assert patched_mem >= 1, "Failed to find memory_getPointerFromVirtualOffset header!"
+          txt = mh.read_text()
+          decl = (
+              "extern uint8* memory_base;\n"
+              "extern uint8* g_webSegBase[128];\n"
+              "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
+              "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
+              "if (a >= 0x1A000000u && a < 0x6A000000u) return (uint32)(a - 0x1A000000u); "
+              "if (a >= 0x0E000000u && a < 0x12000000u) return 0xE0000000u + (uint32)(a - 0x0E000000u); "
+              "if (a >= 0x12000000u && a < 0x14000000u) return 0xE8000000u + (uint32)(a - 0x12000000u); "
+              "if (a >= 0x14000000u && a < 0x16000000u) return 0xF4000000u + (uint32)(a - 0x14000000u); "
+              "if (a >= 0x16000000u && a < 0x18000000u) return 0xF8000000u + (uint32)(a - 0x16000000u); "
+              "if (a >= 0x18000000u && a < 0x1A000000u) return 0xFE000000u + (uint32)(a - 0x18000000u); "
+              "return (uint32)(a - (uintptr_t)memory_base); }"
+          )
+          assert "extern uint8* memory_base;" in txt
+          txt = txt.replace("extern uint8* memory_base;", decl, 1)
+          txt = txt.replace("return reinterpret_cast<uint8*>(reinterpret_cast<uintptr_t>(memory_base) + static_cast<uintptr_t>(offset));", "return webGuestPtr(offset);")
+          txt = txt.replace("return *(betype<T>*)(memory_base + address);", "return *(betype<T>*)webGuestPtr(address);")
+          txt = txt.replace("*(betype<T>*)(memory_base + address) = value;", "*(betype<T>*)webGuestPtr(address) = value;")
+          txt = txt.replace(
+              "#define MMU_IsInPPCMemorySpace(__ptr) ((const uint8*)(__ptr) >= memory_base && (const uint8*)(__ptr) < (memory_base + 0x100000000))",
+              "#define MMU_IsInPPCMemorySpace(__ptr) ((uintptr_t)(__ptr) >= 0x0E000000u && (uintptr_t)(__ptr) < 0x6A000000u)"
+          )
+          mh.write_text(txt)
 
-          # Also patch direct `memory_base + 0xE.../0xF...` accesses across Cemu/src/Cafe/
-          import re
-          direct_count = 0
-          for fp in glob.glob("/tmp/cemu-build/Cemu/src/Cafe/**/*.cpp", recursive=True) + glob.glob("/tmp/cemu-build/Cemu/src/Cafe/**/*.h", recursive=True):
-              p = Path(fp)
-              txt = p.read_text(errors="ignore")
-              if "memory_base" not in txt:
-                  continue
-              orig = txt
-              txt = re.sub(r'memory_base\s*\+\s*(0x[EeFf][0-9A-Fa-f]{7}u?)', r'webGuestPtr(\1)', txt)
-              if txt != orig:
-                  p.write_text(txt)
-                  direct_count += 1
-          print(f"Patched direct memory_base + 0xE/0xF in {direct_count} files")
+          mc = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
+          mct = mc.read_text()
+          mct = mct.replace("return memory_base + physicalOffset;", "return webGuestPtr(physicalOffset);")
+          mct = mct.replace("return (uint32)((uint8*)ptr - (uint8*)memory_base);", "return webHostToGuest(ptr);")
+          mct = mct.replace("return memory_base + virtualOffset;", "return webGuestPtr(virtualOffset);")
+          mc.write_text(mct)
+
+          ppi = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterImpl.cpp")
+          pt = ppi.read_text()
+          pt = pt.replace("*(uint32*)(memory_base + address)", "*(uint32*)webGuestPtr(address)")
+          pt = pt.replace("*(uint32*)(memory_base + addr)", "*(uint32*)webGuestPtr(addr)")
+          pt = pt.replace("*(uint32*)(memory_base + pAddr)", "*(uint32*)webGuestPtr(pAddr)")
+          pt = pt.replace("*(uint8*)(memory_base + pAddr)", "*(uint8*)webGuestPtr(pAddr)")
+          pt = pt.replace("return memory_base + ppcMem_translateVirtualDataToPhysicalAddr(hCPU, vAddr);", "return webGuestPtr(ppcMem_translateVirtualDataToPhysicalAddr(hCPU, vAddr));")
+          pt = pt.replace("*(uint32*)(memory_base + ppcMem_translateVirtualCodeToPhysicalAddr(hCPU, address))", "*(uint32*)webGuestPtr(ppcMem_translateVirtualCodeToPhysicalAddr(hCPU, address))")
+          ppi.write_text(pt)
+          print("Patched MMU.h + MMU.cpp + PPCInterpreterImpl.cpp OK")
 
           # 3. CMakeLists.txt: INITIAL_MEMORY=1696 MiB (0x6A000000 = 1778384896, fixed), lean pthreads/stacks
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
           s = cm.read_text()
           s = s.replace(
               "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-              "-sINITIAL_MEMORY=1778384896 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1778384896 -sASSERTIONS=1"
+              "-sINITIAL_MEMORY=1778384896 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1778384896"
           )
           s = s.replace(
               "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
