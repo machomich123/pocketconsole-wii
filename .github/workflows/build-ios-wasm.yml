@@ -35,73 +35,64 @@ jobs:
           git clone --depth 1 --branch v1.14 https://github.com/zeux/pugixml.git
           git clone --depth 1 --branch v1.5.6 https://github.com/facebook/zstd.git
           git clone --depth 1 --branch 1.0.1 https://github.com/g-truc/glm.git
-          git clone --depth 1 https://github.com/Tencent/rapidjson.git
+          git clone --depth 1 --branch v1.1.0 https://github.com/Tencent/rapidjson.git
           git clone --depth 1 --branch curl-8_7_1 https://github.com/curl/curl.git
           git clone --depth 1 --branch openssl-3.2.1 https://github.com/openssl/openssl.git
           cd openssl
           emconfigure ./Configure linux-generic32 no-asm no-threads no-shared no-dso no-engine no-tests -pthread -msimd128 -fwasm-exceptions
           make -j$(nproc) CROSS_COMPILE="" CC=emcc AR=emar RANLIB=emranlib build_generated libcrypto.a libssl.a
 
-      - name: Patch C++ memory layout to 1,792 MiB (256 MiB host + 512 MiB neg + 1,024 MiB code/768 MiB MEM2)
+      - name: Patch C++ memory layout to 1,792 MiB (host heap inside unused 0xE4..0xF4 hole, FULL 1024 MiB MEM2!)
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          # 1. MemMapperWeb.cpp: host=255.9 MiB, base=767.9 MiB, initial=1792 MiB (preserving 64 KiB top guard page!)
+          # 1. MemMapperWeb.cpp:
+          #   0x00000000..0x03FFFFFF (64 MiB)   = guest 0xE0000000..0xE3FFFFFF (FGBUCKET)
+          #   0x04000000..0x13FFFFFF (256 MiB)  = Emscripten host static + stacks + malloc (GLOBAL_BASE=64 MiB!)
+          #   0x14000000..0x1FFFFFFF (192 MiB)  = guest 0xF4000000..0xFFFFFFFF (MEM1, SharedData, OS)
+          #   0x20000000..0x6FFFFFFF (1280 MiB) = guest 0x00000000..0x4FFFFFFF (Code + FULL 1024 MiB MEM2!)
+          #   Total WASM = 0x70010000 (1,792.06 MiB = 256 MiB BELOW iOS 2,048 MiB limit!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x2FFF0000u")
-          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x0FFF0000u")
-          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70000000u")
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x20000000u")
+          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x14000000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70010000u")
+          s = s.replace(
+              "return a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY;",
+              "return (a < 0x04000000u) || (a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY);"
+          )
           mm.write_text(s)
 
-          # 2. CMakeLists.txt: INITIAL_MEMORY = 1879048192 (1792 MiB = 0x70000000), fixed max = 1792 MiB
+          # 2. CMakeLists.txt: GLOBAL_BASE=64 MiB, INITIAL_MEMORY=1792.06 MiB (fixed), lean pthreads/stacks
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
           s = cm.read_text()
-          s = s.replace("-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-                        "-sINITIAL_MEMORY=1879048192 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879048192")
+          s = s.replace(
+              "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
+              "-sGLOBAL_BASE=67108864 -sINITIAL_MEMORY=1879113728 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879113728"
+          )
+          s = s.replace(
+              "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
+              "-sPTHREAD_POOL_SIZE=4 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=512KB -sDEFAULT_PTHREAD_STACK_SIZE=256KB"
+          )
           cm.write_text(s)
 
-          # 3. Cemu MMU & coreinit: shrink MEM2 from 0x40000000 (1024 MiB, 0x10000000..0x50000000)
-          # to 0x30000000 (768 MiB, 0x10000000..0x40000000) across all MMU & coreinit memory headers/sources
-          import glob
-          for pat in [
-              "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.h",
-              "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*.h",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/RPL/*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/OS/RPL/*.h",
-              "/tmp/cemu-build/Cemu/src/Cafe/System/*.cpp",
-              "/tmp/cemu-build/Cemu/src/Cafe/System/*.h",
-          ]:
-              for fp in glob.glob(pat):
-                  p = Path(fp)
-                  txt = p.read_text(errors="ignore")
-                  if "MEM2" not in txt and "mem2" not in txt:
-                      continue
-                  orig = txt
-                  txt = txt.replace("0x40000000", "0x30000000")
-                  txt = txt.replace("0x50000000", "0x40000000")
-                  if txt != orig:
-                      p.write_text(txt)
-                      print("Patched MEM2 constants in", p.name)
-
-          # 4. WebGPURenderer.cpp: use RGBA16Float for 3D RG11B10Ufloat textures (MK8 3D color-grading LUT)
+          # 3. WebGPURenderer.cpp: use RGBA16Float for 3D RG11B10Ufloat textures (MK8 3D color-grading LUT)
           # to work around iOS 27.3 Metal 3D rg11b10ufloat blue-channel drop (+16 KB RAM)
           wr = Path("/tmp/cemu-build/web/src/renderer/WebGPURenderer.cpp")
           ws = wr.read_text()
           anchor = "hostDim = WGPUTextureDimension_3D;"
-          if anchor in ws:
-              ws = ws.replace(anchor, anchor + "\n\t\tif (fi.format == WGPUTextureFormat_RG11B10Ufloat) fi.format = WGPUTextureFormat_RGBA16Float;", 1)
-              wr.write_text(ws)
-              print("Patched WebGPURenderer.cpp: 3D RG11B10Ufloat -> RGBA16Float OK")
-          # Also patch fmt/core.h to disable consteval for Emscripten Clang 20+
+          assert anchor in ws, "hostDim = WGPUTextureDimension_3D not found"
+          ws = ws.replace(anchor, anchor + "\n\t\tif (fi.format == WGPUTextureFormat_RG11B10Ufloat) fi.format = WGPUTextureFormat_RGBA16Float;", 1)
+          wr.write_text(ws)
+          print("Patched WebGPURenderer.cpp: 3D RG11B10Ufloat -> RGBA16Float OK")
+
+          # 4. Patch fmt/core.h to disable consteval for Emscripten Clang 20+
           fc = Path("/tmp/cemu-build/deps/fmt/include/fmt/core.h")
           fs = fc.read_text()
           assert "FMT_CONSTEVAL consteval" in fs, "FMT_CONSTEVAL consteval not found"
           fc.write_text(fs.replace("FMT_CONSTEVAL consteval", "FMT_CONSTEVAL constexpr"))
-          print("Patched C++ memory layout to 1,792 MiB OK")
+          print("Patched 1,792 MiB ZERO-OVERLAP layout OK")
           PY
 
       - name: Configure and build cemu_web
