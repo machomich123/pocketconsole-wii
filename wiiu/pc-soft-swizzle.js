@@ -65,7 +65,7 @@ function pcInstallSwizzle(device){
    const view=orig.call(this,clean);
    if(/^[rgba01]{4}$/.test(sw||"")&&sw!=="rgba")views.set(view,sw);
    if(Module["pcLowMem"]&&typeof WeakRef==="function"){
-    if(cache.size>=8)cache.delete(cache.keys().next().value);
+    if(cache.size>=16)cache.delete(cache.keys().next().value);
     cache.set(key,new WeakRef(view));
    }
    return view;
@@ -93,7 +93,7 @@ function pcInstallSwizzle(device){
  let nativeCreated=0,logicalCreated=0;
  // Do not allocate a native WebGPU shader for unused base or swizzle variants.
  // Keep only a bounded LRU of materialized modules on the JS side.
- const nativeCache=new Map(),limit=4;
+ const nativeCache=new Map(),limit=8;
  const hash=code=>{let h=2166136261;for(let i=0;i<code.length;i++)h=Math.imul(h^code.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,"0");};
  function makeShader(desc){
   const mod=lean?{}:shaderCreate(desc);
