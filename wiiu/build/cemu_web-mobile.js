@@ -366,9 +366,7 @@ function pcInstallMipDrop(device, report = null) {
       const align = isBC ? 4 : 1;
       const maxDim = Math.max(w, h);
       let want = 0;
-      if (maxDim >= 1024 && mips >= 4) want = 3;
-      else if (maxDim >= 256 && mips >= 3) want = 2;
-      else if (maxDim >= 128 && mips >= 2) want = 1;
+      if (maxDim >= 1024 && mips >= 5) want = 4; else if (maxDim >= 512 && mips >= 4) want = 3; else if (maxDim >= 128 && mips >= 3) want = 2; else if (maxDim >= 64 && mips >= 2) want = 1;
       let drop = 0;
       for (let k = want; k >= 1; k--) {
         const div = align * (1 << k);
