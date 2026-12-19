@@ -1,5 +1,5 @@
-import "./pc-run-report.js?v=50";
-import {progressFor} from "./pc-progress.js?v=50";
+import "./pc-run-report.js?v=51";
+import {progressFor} from "./pc-progress.js?v=51";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -61,7 +61,7 @@ window.pcSetGameName=(name)=>{gameName=String(name||"game").slice(0,100);};
 function updateProgress(message){
  if(/^Play pressed/.test(message)){started=true;failed=false;progress=0;document.querySelector("#pcBootProgress").hidden=false;}
  if(!started)return;
- const v=progressFor(message,window.pcCompactMemory?2048:2368);
+ const v=progressFor(message,window.pcMem1792?2016:window.pcCompactMemory?2048:2368);
  const error=/^(Launch failed|Runtime abort|Memory allocation failed|Startup failed|Rejected:|Error:|Demo failed)/i.test(message);
  if(v!==null&&v>=progress){if(v>progress||/^Play pressed/.test(message)){stageAt=performance.now();document.querySelector("#pcProgressAge").textContent="";}progress=v;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
  if(error){showDetails(true);failed=true;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
@@ -147,10 +147,10 @@ async function boot(){
  sessionStorage.removeItem('pc-wiiu-coi');
  const missing=[];if(typeof SharedArrayBuffer!=='function')missing.push('SharedArrayBuffer');if(!navigator.gpu)missing.push('WebGPU');if(typeof WebAssembly.Suspending!=='function'||typeof WebAssembly.promising!=='function')missing.push('WebAssembly JSPI');
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
- show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ("+(window.pcCompactMemory?"2.00":"2.31")+" GiB shared memory)',missing.length>0);
+ show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ("+(window.pcMem1792?"1.97":window.pcCompactMemory?"2.00":"2.31")+" GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=50';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=50');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=51';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=51');
  window.pcRecord('Game library loaded');
 }
 boot().catch(e=>{window.pcRecord('Startup failed: '+e.message);show('Startup failed: '+e.message,true);});

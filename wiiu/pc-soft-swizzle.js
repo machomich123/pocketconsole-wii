@@ -207,7 +207,7 @@ function pcInstallSwizzle(device){
   const code=pcRewriteSwizzle(info.desc.code,map);
   if(code===info.desc.code)return mod;
   const variant=makeShader({...info.desc,code});
-  if(info.variants.size>=16)info.variants.delete(info.variants.keys().next().value);
+  if(info.variants.size>=6)info.variants.delete(info.variants.keys().next().value);
   info.variants.set(key,variant);rewrites++;
   return variant;
  }
@@ -235,7 +235,7 @@ function pcInstallSwizzle(device){
        if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
       }
      }
-     if(meta.variants.size>=16)meta.variants.delete(meta.variants.keys().next().value);
+     if(meta.variants.size>=6)meta.variants.delete(meta.variants.keys().next().value);
      meta.variants.set(key,desired);
     }
    }
