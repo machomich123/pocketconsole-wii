@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketConsole · iOS WebGPU Color Check</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; padding: 16px; }
+  pre { background: #1c1c1e; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+  button { padding: 10px 16px; font-size: 15px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; }
+</style>
+</head>
+<body>
+<h2>iOS WebGPU Color Format Check</h2>
+<button id="copy">Copy result</button>
+<pre id="out">Running...</pre>
+<script>
+const out = document.getElementById("out");
+let text = "";
+document.getElementById("copy").onclick = () => navigator.clipboard?.writeText(text);
+
+async function run() {
+  const log = [];
+  if (!navigator.gpu) { out.textContent = "No navigator.gpu"; return; }
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) { out.textContent = "No adapter"; return; }
+  const want = ["rg11b10ufloat-renderable", "texture-compression-bc"].filter(f => adapter.features.has(f));
+  const device = await adapter.requestDevice({ requiredFeatures: want });
+  const q = device.queue;
+  log.push("Features: " + want.join(", "));
+  log.push("Has texture-component-swizzle: " + adapter.features.has("texture-component-swizzle"));
+  log.push("Has dual-source-blending: " + adapter.features.has("dual-source-blending"));
+
+  async function readTex(tex, fmt, bpp) {
+    const buf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: 256 }, [1, 1, 1]);
+    q.submit([enc.finish()]);
+    await q.onSubmittedWorkDone();
+    await buf.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buf.getMappedRange()).slice(0, bpp);
+    buf.unmap(); buf.destroy();
+    return Array.from(bytes);
+  }
+
+  async function sampleToRgba8(srcTex, sampleExpr = "textureLoad(t, vec2i(0,0), 0)") {
+    const dst = device.createTexture({ size: [1, 1, 1], format: "rgba8unorm", usage: 17 });
+    const mod = device.createShaderModule({ code: `
+      @group(0) @binding(0) var t: texture_2d<f32>;
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        return vec4f(f32((i<<1u)&2u)*2.-1., f32(i&2u)*2.-1., 0., 1.);
+      }
+      @fragment fn fs() -> @location(0) vec4f { return ${sampleExpr}; }
+    `});
+    const pipe = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: mod, entryPoint: "vs" },
+      fragment: { module: mod, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] }
+    });
+    const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: srcTex.createView() }] });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: dst.createView(), loadOp: "clear", storeOp: "store" }] });
+    pass.setPipeline(pipe); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
+    q.submit([enc.finish()]);
+    const px = await readTex(dst, "rgba8unorm", 4);
+    dst.destroy();
+    return px;
+  }
+
+  // 1. rg11b10ufloat clear to (0.2, 0.5, 0.9) and sample
+  if (want.includes("rg11b10ufloat-renderable")) {
+    const t = device.createTexture({ size: [4, 4, 1], format: "rg11b10ufloat", usage: 23 });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] });
+    pass.end();
+    q.submit([enc.finish()]);
+    const px = await sampleToRgba8(t);
+    log.push("rg11b10ufloat (expect ~[51,128,230,255]): " + JSON.stringify(px));
+    t.destroy();
+  }
+
+  // 2. rgb10a2unorm clear to (0.2, 0.5, 0.9, 1.0) and sample
+  {
+    const t = device.createTexture({ size: [4, 4, 1], format: "rgb10a2unorm", usage: 23 });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), clearValue: { r: 0.2, g: 0.5, b: 0.9, a: 1 }, loadOp: "clear", storeOp: "store" }] });
+    pass.end();
+    q.submit([enc.finish()]);
+    const px = await sampleToRgba8(t);
+    log.push("rgb10a2unorm  (expect ~[51,128,230,255]): " + JSON.stringify(px));
+    t.destroy();
+  }
+
+  // 3. bc1-rgba-unorm pure blue (RGB565 = 0x001F -> [0x1F, 0x00, 0x1F, 0x00, 0,0,0,0])
+  if (want.includes("texture-compression-bc")) {
+    const t = device.createTexture({ size: [4, 4, 1], format: "bc1-rgba-unorm", usage: 7 });
+    q.writeTexture({ texture: t }, new Uint8Array([0x1f, 0x00, 0x1f, 0x00, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+    const px = await sampleToRgba8(t);
+    log.push("bc1-rgba-unorm blue (expect [0,0,255,255]): " + JSON.stringify(px));
+    t.destroy();
+
+    // 4. bc4-r-unorm white (0xFF, 0xFF, 0,0,0,0,0,0)
+    const t4 = device.createTexture({ size: [4, 4, 1], format: "bc4-r-unorm", usage: 7 });
+    q.writeTexture({ texture: t4 }, new Uint8Array([0xff, 0xff, 0, 0, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+    const px4 = await sampleToRgba8(t4);
+    log.push("bc4-r-unorm white   (expect [255,0,0,255]): " + JSON.stringify(px4));
+    t4.destroy();
+  }
+
+  text = log.join("\n");
+  out.textContent = text;
+}
+run().catch(e => { text = "ERROR: " + e.message; out.textContent = text; });
+</script>
+</body>
+</html>
