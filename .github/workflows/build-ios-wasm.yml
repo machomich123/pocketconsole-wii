@@ -62,18 +62,37 @@ jobs:
                         "-sINITIAL_MEMORY=1879048192 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879048192")
           cm.write_text(s)
 
-          # 3. Cemu MMU: shrink MEM2 from 0x40000000 (1024 MiB) to 0x30000000 (768 MiB, 0x10000000..0x40000000)
-          mmu = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
-          ms = mmu.read_text()
-          assert "0x40000000" in ms, "0x40000000 not found in MMU.cpp"
-          ms = ms.replace("0x40000000", "0x30000000")
-          mmu.write_text(ms)
+          # 3. Cemu MMU & coreinit: shrink MEM2 from 0x40000000 (1024 MiB, 0x10000000..0x50000000)
+          # to 0x30000000 (768 MiB, 0x10000000..0x40000000) across all MMU & coreinit memory headers/sources
+          import glob
+          for pat in [
+              "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.h",
+              "/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/*.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*Mem*.cpp",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/*Mem*.h",
+              "/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_OS.cpp",
+          ]:
+              for fp in glob.glob(pat):
+                  p = Path(fp)
+                  txt = p.read_text(errors="ignore")
+                  orig = txt
+                  # Replace MEM2 end (0x50000000) -> 0x40000000 and MEM2 size (0x40000000) -> 0x30000000 carefully
+                  # Use placeholder so 0x50000000 doesn't double-replace into 0x30000000!
+                  txt = txt.replace("0x40000000", "0x30000000")
+                  txt = txt.replace("0x50000000", "0x40000000")
+                  if txt != orig:
+                      p.write_text(txt)
+                      print("Patched MEM2 constants in", p.name)
 
-          # Also check coreinit_Memory.cpp for 0x50000000 / 0x40000000
-          ci = Path("/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_Memory.cpp")
-          cs = ci.read_text()
-          cs = cs.replace("0x50000000", "0x40000000")
-          ci.write_text(cs)
+          # 4. WebGPURenderer.cpp: use RGBA16Float for 3D RG11B10Ufloat textures (MK8 3D color-grading LUT)
+          # to work around iOS 27.3 Metal 3D rg11b10ufloat blue-channel drop (+16 KB RAM)
+          wr = Path("/tmp/cemu-build/web/src/renderer/WebGPURenderer.cpp")
+          ws = wr.read_text()
+          anchor = "hostDim = WGPUTextureDimension_3D;"
+          if anchor in ws:
+              ws = ws.replace(anchor, anchor + "\n\t\tif (fi.format == WGPUTextureFormat_RG11B10Ufloat) fi.format = WGPUTextureFormat_RGBA16Float;", 1)
+              wr.write_text(ws)
+              print("Patched WebGPURenderer.cpp: 3D RG11B10Ufloat -> RGBA16Float OK")
           # Also patch fmt/core.h to disable consteval for Emscripten Clang 20+
           fc = Path("/tmp/cemu-build/deps/fmt/include/fmt/core.h")
           fs = fc.read_text()
