@@ -1,5 +1,5 @@
-import "./pc-run-report.js?v=52";
-import {progressFor} from "./pc-progress.js?v=52";
+import "./pc-run-report.js?v=53";
+import {progressFor} from "./pc-progress.js?v=53";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -61,7 +61,7 @@ window.pcSetGameName=(name)=>{gameName=String(name||"game").slice(0,100);};
 function updateProgress(message){
  if(/^Play pressed/.test(message)){started=true;failed=false;progress=0;document.querySelector("#pcBootProgress").hidden=false;}
  if(!started)return;
- const v=progressFor(message,window.pcMem1792?2016:window.pcCompactMemory?2048:2368);
+ const v=progressFor(message,window.pcMem1792?1984:window.pcCompactMemory?2048:2368);
  const error=/^(Launch failed|Runtime abort|Memory allocation failed|Startup failed|Rejected:|Error:|Demo failed)/i.test(message);
  if(v!==null&&v>=progress){if(v>progress||/^Play pressed/.test(message)){stageAt=performance.now();document.querySelector("#pcProgressAge").textContent="";}progress=v;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
  if(error){showDetails(true);failed=true;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
