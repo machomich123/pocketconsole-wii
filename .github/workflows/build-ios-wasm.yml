@@ -108,11 +108,19 @@ jobs:
           txt = txt.replace("return reinterpret_cast<uint8*>(reinterpret_cast<uintptr_t>(memory_base) + static_cast<uintptr_t>(offset));", "return webGuestPtr(offset);")
           txt = txt.replace("return *(betype<T>*)(memory_base + address);", "return *(betype<T>*)webGuestPtr(address);")
           txt = txt.replace("*(betype<T>*)(memory_base + address) = value;", "*(betype<T>*)webGuestPtr(address) = value;")
-          txt = txt.replace(
-              "#define MMU_IsInPPCMemorySpace(__ptr) ((const uint8*)(__ptr) >= memory_base && (const uint8*)(__ptr) < (memory_base + 0x100000000))",
-              "#define MMU_IsInPPCMemorySpace(__ptr) ((uintptr_t)(__ptr) >= 0x0E000000u && (uintptr_t)(__ptr) < 0x6A000000u)"
-          )
+          txt = txt.replace("0x23FF0000u", "0x0E000000u")
           mh.write_text(txt)
+
+          for mp in Path("/tmp/cemu-build/Cemu/src").rglob("MemPtr.h"):
+              mpt = mp.read_text()
+              if "0x23FF0000u" in mpt:
+                  mp.write_text(mpt.replace("0x23FF0000u", "0x0E000000u"))
+
+          cim = Path("/tmp/cemu-build/Cemu/src/Cafe/OS/libs/coreinit/coreinit_Memory.cpp")
+          cimt = cim.read_text()
+          cimt = cimt.replace("memmove(memory_base + dst, memory_base + src, size);", "memmove(webGuestPtr(dst), webGuestPtr(src), size);")
+          cimt = cimt.replace("memset(memory_base + dst, val & 0xFF, size);", "memset(webGuestPtr(dst), val & 0xFF, size);")
+          cim.write_text(cimt)
 
           mc = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
           mct = mc.read_text()
