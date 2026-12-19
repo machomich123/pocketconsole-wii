@@ -515,6 +515,7 @@ async function pcRegisterLocal(){
 async function pcOpenLocal(file){
  if(!/\.wua$/i.test(file.name))throw Error('Choose a .wua game');
  pcLocalFile=file;
+ window.__pcLocalFile=file;
  pcLocalToken=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
  pcLocalBase=new URL('./pc-local/'+pcLocalToken,location.href).href;
  await pcRegisterLocal();
