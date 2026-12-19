@@ -40,7 +40,7 @@ jobs:
           git clone --depth 1 --branch openssl-3.2.1 https://github.com/openssl/openssl.git
           cd openssl
           emconfigure ./Configure linux-generic32 no-asm no-threads no-shared no-dso no-engine no-tests -pthread -msimd128 -fwasm-exceptions
-          emmake make -j$(nproc) build_generated libcrypto.a libssl.a
+          make -j$(nproc) CROSS_COMPILE="" CC=emcc AR=emar RANLIB=emranlib build_generated libcrypto.a libssl.a
 
       - name: Patch C++ memory layout to 1,792 MiB (256 MiB host + 512 MiB neg + 1,024 MiB code/768 MiB MEM2)
         run: |
