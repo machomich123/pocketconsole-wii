@@ -62,6 +62,10 @@ jobs:
               "return a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY;",
               "return (a >= 0x00010000u && a < 0x04010000u) || (a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY);"
           )
+          s = s.replace(
+              "size_t firstChunk = (start - HOST_HEAP_LIMIT) >> GUEST_CHUNK_SHIFT;",
+              "if (start < HOST_HEAP_LIMIT) return baseAddr;\n\t\t\t\tsize_t firstChunk = (start - HOST_HEAP_LIMIT) >> GUEST_CHUNK_SHIFT;"
+          )
           mm.write_text(s)
 
           # 2. CMakeLists.txt: GLOBAL_BASE=64 MiB + 64 KiB (0x04010000), INITIAL_MEMORY=1792.12 MiB (0x70020000), lean pthreads/stacks
