@@ -15,7 +15,7 @@ jobs:
       - name: Setup Emscripten SDK
         uses: mymindstorm/setup-emsdk@v14
         with:
-          version: latest
+          version: 4.0.7
 
       - name: Prepare workspace layout (Cemu + web + deps)
         run: |
@@ -31,7 +31,7 @@ jobs:
       - name: Fetch and build deps (fmt, pugixml, zstd, glm, rapidjson, openssl, curl)
         run: |
           cd /tmp/cemu-build/deps
-          git clone --depth 1 --branch 11.0.2 https://github.com/fmtlib/fmt.git
+          git clone --depth 1 --branch 10.2.1 https://github.com/fmtlib/fmt.git
           git clone --depth 1 --branch v1.14 https://github.com/zeux/pugixml.git
           git clone --depth 1 --branch v1.5.6 https://github.com/facebook/zstd.git
           git clone --depth 1 --branch 1.0.1 https://github.com/g-truc/glm.git
