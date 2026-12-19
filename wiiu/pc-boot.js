@@ -1,5 +1,5 @@
-import "./pc-run-report.js?v=51";
-import {progressFor} from "./pc-progress.js?v=51";
+import "./pc-run-report.js?v=52";
+import {progressFor} from "./pc-progress.js?v=52";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);

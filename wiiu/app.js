@@ -1132,6 +1132,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcSurface: query.has("surface41"),
     pcTexPool: query.has("texpool"),
     pcMipDrop: query.has("mipdrop"),
+    pcNoRg11: query.has("norg11"),
     pcTransfer: query.has("transfer") && query.has("raceprofile") && /^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||"")),
     pcDrawProbe: query.has("drawprobe") && query.has("raceprofile"),
     pcQueueGuard: query.has("queueguard") || query.has("drawprobe"),
