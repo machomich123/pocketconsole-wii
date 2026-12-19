@@ -55,25 +55,17 @@ jobs:
           #   Total WASM = 0x70010000 (1,792.06 MiB = 256 MiB BELOW iOS 2,048 MiB limit!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x20010000u")
-          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x14010000u")
-          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70020000u")
-          s = s.replace(
-              "return a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY;",
-              "return (a >= 0x00010000u && a < 0x04010000u) || (a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY);"
-          )
-          s = s.replace(
-              "size_t firstChunk = (start - HOST_HEAP_LIMIT) >> GUEST_CHUNK_SHIFT;",
-              "if (start < HOST_HEAP_LIMIT) return baseAddr;\n\t\t\t\tsize_t firstChunk = (start - HOST_HEAP_LIMIT) >> GUEST_CHUNK_SHIFT;"
-          )
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x2DFF0000u")
+          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x0DFF0000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x7E000000u")
           mm.write_text(s)
 
-          # 2. CMakeLists.txt: GLOBAL_BASE=64 MiB + 64 KiB (0x04010000), INITIAL_MEMORY=1792.12 MiB (0x70020000), lean pthreads/stacks
+          # 2. CMakeLists.txt: INITIAL_MEMORY=2016 MiB (0x7E000000 = 2113929216, fixed), lean pthreads/stacks
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
           s = cm.read_text()
           s = s.replace(
               "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-              "-sGLOBAL_BASE=67174400 -sINITIAL_MEMORY=1879179264 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879179264"
+              "-sINITIAL_MEMORY=2113929216 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=2113929216"
           )
           s = s.replace(
               "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
