@@ -93,6 +93,8 @@ jobs:
           txt = mh.read_text()
           decl = (
               "extern uint8* memory_base;\n"
+              "#ifndef WEB_GUEST_PTR_DEFINED\n"
+              "#define WEB_GUEST_PTR_DEFINED\n"
               "extern uint8* g_webSegBase[128];\n"
               "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
               "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
@@ -103,7 +105,8 @@ jobs:
               "if (a >= 0x16000000u && a < 0x18000000u) return 0xF6000000u + (uint32)(a - 0x16000000u); "
               "if (a >= 0x18000000u && a < 0x1A000000u) return 0xF8000000u + (uint32)(a - 0x18000000u); "
               "if (a >= 0x1A000000u && a < 0x1C000000u) return 0xFE000000u + (uint32)(a - 0x1A000000u); "
-              "return (uint32)(a - (uintptr_t)memory_base); }"
+              "return (uint32)(a - (uintptr_t)memory_base); }\n"
+              "#endif"
           )
           assert "extern uint8* memory_base;" in txt
           txt = txt.replace("extern uint8* memory_base;", decl, 1)
