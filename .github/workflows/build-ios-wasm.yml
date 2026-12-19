@@ -76,8 +76,9 @@ jobs:
           ci.write_text(cs)
           # Also patch fmt/core.h to disable consteval for Emscripten Clang 20+
           fc = Path("/tmp/cemu-build/deps/fmt/include/fmt/core.h")
-          fs = fc.read_text().replace("#  define FMT_USE_CONSTEVAL 1", "#  define FMT_USE_CONSTEVAL 0")
-          fc.write_text(fs)
+          fs = fc.read_text()
+          assert "FMT_CONSTEVAL consteval" in fs, "FMT_CONSTEVAL consteval not found"
+          fc.write_text(fs.replace("FMT_CONSTEVAL consteval", "FMT_CONSTEVAL constexpr"))
           print("Patched C++ memory layout to 1,792 MiB OK")
           PY
 
