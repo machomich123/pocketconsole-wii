@@ -55,21 +55,21 @@ jobs:
           #   Total WASM = 0x70010000 (1,792.06 MiB = 256 MiB BELOW iOS 2,048 MiB limit!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x20000000u")
-          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x14000000u")
-          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70010000u")
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x20010000u")
+          s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x14010000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x70020000u")
           s = s.replace(
               "return a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY;",
-              "return (a < 0x04000000u) || (a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY);"
+              "return (a >= 0x00010000u && a < 0x04010000u) || (a >= HOST_HEAP_LIMIT && a < WASM_MAX_MEMORY);"
           )
           mm.write_text(s)
 
-          # 2. CMakeLists.txt: GLOBAL_BASE=64 MiB, INITIAL_MEMORY=1792.06 MiB (fixed), lean pthreads/stacks
+          # 2. CMakeLists.txt: GLOBAL_BASE=64 MiB + 64 KiB (0x04010000), INITIAL_MEMORY=1792.12 MiB (0x70020000), lean pthreads/stacks
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
           s = cm.read_text()
           s = s.replace(
               "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-              "-sGLOBAL_BASE=67108864 -sINITIAL_MEMORY=1879113728 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879113728"
+              "-sGLOBAL_BASE=67174400 -sINITIAL_MEMORY=1879179264 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1879179264"
           )
           s = s.replace(
               "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
