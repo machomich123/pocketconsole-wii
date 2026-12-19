@@ -128,6 +128,21 @@ jobs:
                   patched_mem += 1
           assert patched_mem >= 1, "Failed to find memory_getPointerFromVirtualOffset header!"
 
+          # Also patch direct `memory_base + 0xE.../0xF...` accesses across Cemu/src/Cafe/
+          import re
+          direct_count = 0
+          for fp in glob.glob("/tmp/cemu-build/Cemu/src/Cafe/**/*.cpp", recursive=True) + glob.glob("/tmp/cemu-build/Cemu/src/Cafe/**/*.h", recursive=True):
+              p = Path(fp)
+              txt = p.read_text(errors="ignore")
+              if "memory_base" not in txt:
+                  continue
+              orig = txt
+              txt = re.sub(r'memory_base\s*\+\s*(0x[EeFf][0-9A-Fa-f]{7}u?)', r'webGuestPtr(\1)', txt)
+              if txt != orig:
+                  p.write_text(txt)
+                  direct_count += 1
+          print(f"Patched direct memory_base + 0xE/0xF in {direct_count} files")
+
           # 3. CMakeLists.txt: INITIAL_MEMORY=1696 MiB (0x6A000000 = 1778384896, fixed), lean pthreads/stacks
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
           s = cm.read_text()
