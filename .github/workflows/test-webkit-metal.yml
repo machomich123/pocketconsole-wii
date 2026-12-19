@@ -14,7 +14,7 @@ jobs:
           sw_vers
           system_profiler SPDisplaysDataType | head -n 25
           python3 --version
-          python3 -m pip install --quiet playwright
+          python3 -m pip install --break-system-packages --quiet playwright
           python3 -m playwright install webkit
 
       - name: Run Apple Metal WebGPU 3D rg11b10ufloat vs rgba16float & color-check diagnostic
