@@ -277,7 +277,7 @@ function pcInstallColorProbe(device, report) {
       const z = d.size.depthOrArrayLayers ?? d.size[2] ?? 1;
       tracked.set(t, {
         dim: d.dimension || "2d", fmt, w, h, z, mips: d.mipLevelCount || 1, usage: d.usage || 0,
-        rp: 0, slices: new Set(), b2t: 0, t2t: 0, wt: 0, swz: new Set(), destroyed: false
+        rp: 0, lastSubmit: 0, slices: new Set(), b2t: 0, t2t: 0, wt: 0, swz: new Set(), destroyed: false
       });
     }
     const origView = t.createView.bind(t);
@@ -319,6 +319,7 @@ function pcInstallColorProbe(device, report) {
           const m = tex && tracked.get(tex);
           if (m) {
             m.rp++;
+            m.lastSubmit = submits;
             if (ca.depthSlice !== undefined && m.slices.size < 64) m.slices.add(ca.depthSlice);
           }
         }
@@ -455,10 +456,10 @@ function pcInstallColorProbe(device, report) {
     running = true;
     try {
       const luts = [], rts = [];
-      const entries = [...tracked.entries()];
+      const entries = [...tracked.entries()].filter(([, m]) => !m.destroyed);
+      // Sample all 3D LUTs first (up to 6)
       for (const [tex, m] of entries) {
-        if (m.destroyed) continue;
-        if (m.dim === "3d" && luts.length < 4) {
+        if (m.dim === "3d" && luts.length < 6) {
           const px = await sampleTex(tex, m);
           luts.push({
             s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
@@ -466,16 +467,21 @@ function pcInstallColorProbe(device, report) {
             swz: [...m.swz],
             px // [000, R, G, B, W, midB]
           });
-        } else if (m.dim === "2d" && m.rp > 0 && rts.length < 10) {
-          const px = await sampleTex(tex, m);
-          // Skip all-black unrendered targets to keep PCLOG compact
-          const nonZero = Array.isArray(px) && px.some(c => c[0] > 2 || c[1] > 2 || c[2] > 2);
-          if (nonZero || /snorm|rg11/.test(m.fmt)) {
-            rts.push({
-              s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
-              rp: m.rp, swz: [...m.swz], px
-            });
-          }
+        }
+      }
+      // Sort 2D RTs by most recently rendered so active in-race RTs always appear ahead of menu RTs
+      const rts2d = entries
+        .filter(([, m]) => m.dim === "2d" && m.rp > 0)
+        .sort((a, b) => (b[1].lastSubmit - a[1].lastSubmit) || (b[1].rp - a[1].rp));
+      for (const [tex, m] of rts2d) {
+        if (rts.length >= 10) break;
+        const px = await sampleTex(tex, m);
+        const nonZero = Array.isArray(px) && px.some(c => c[0] > 2 || c[1] > 2 || c[2] > 2);
+        if (nonZero || /snorm|rg11/.test(m.fmt)) {
+          rts.push({
+            s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
+            rp: m.rp, swz: [...m.swz], px
+          });
         }
       }
       const swzSummary = {};
@@ -491,7 +497,7 @@ function pcInstallColorProbe(device, report) {
 
   // Zero overhead during menu & track loading (menu already proved healthy blue [17,179,239]):
   // only capture cleanly once inside the race!
-  const triggerPoints = [9600, 10600, 11500];
+  const triggerPoints = [9200, 10200, 11200];
   let nextIdx = 0;
   const origSubmit = q.submit.bind(q);
   q.submit = function(cbs) {
@@ -909,7 +915,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
   }
   device.createTexture = d => {
     const sz=d.size, w=sz?.width??sz?.[0], h=sz?.height??sz?.[1];
-    if(reduce && d.format==='bc1-rgba-unorm' && ((h===4096 && (w===4076||w===4092)) || (h===2048 && (w===2036||w===2044))))atlas=true;
+    if(reduce && d.format==='bc1-rgba-unorm' && ((h===4096 && (w===4076||w===4092)) || (h===2048 && (w===2036||w===2044)) || (h===1024 && (w===1016||w===1020))))atlas=true;
     const candidate=reduce && atlas && w===side && h===side &&
       (sz.depthOrArrayLayers??sz[2]??1)===1 && (d.mipLevelCount??1)===1 &&
       (d.sampleCount??1)===1 && (d.dimension??'2d')==='2d';
@@ -1066,7 +1072,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
 // across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences,
 // then auto-drain idle pooled Metal render targets back down to idleKeep once the burst finishes.
-function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 16, idleMs = 200 } = {}) {
+function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 4, idleMs = 200 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
@@ -1305,7 +1311,7 @@ function pcInstallMipDrop(device, report = null) {
     return st.native;
   }
 
-  function subsampleBC(srcBytes, srcOffset, srcBytesPerRow, srcBw, srcBh, dstBw, dstBh, bpp) {
+  function subsampleBC(srcBytes, srcOffset, srcBytesPerRow, srcBw, srcBh, dstBw, dstBh, bpp, step = 2) {
     const outRow = dstBw * bpp;
     const out = new Uint8Array(outRow * dstBh);
     const wordsPerBlock = bpp >> 2;
@@ -1316,10 +1322,10 @@ function pcInstallMipDrop(device, report = null) {
       const srcRowU32 = srcBytesPerRow >>> 2;
       let di = 0;
       for (let by = 0; by < dstBh; by++) {
-        const sy = by * 2 < srcBh ? by * 2 : srcBh - 1;
+        const sy = by * step < srcBh ? by * step : srcBh - 1;
         const rowBase = sy * srcRowU32;
         for (let bx = 0; bx < dstBw; bx++) {
-          const sx = bx * 2 < srcBw ? bx * 2 : srcBw - 1;
+          const sx = bx * step < srcBw ? bx * step : srcBw - 1;
           let si = rowBase + sx * wordsPerBlock;
           dstU32[di++] = srcU32[si++];
           dstU32[di++] = srcU32[si++];
@@ -1332,10 +1338,10 @@ function pcInstallMipDrop(device, report = null) {
     } else {
       let di = 0;
       for (let by = 0; by < dstBh; by++) {
-        const sy = by * 2 < srcBh ? by * 2 : srcBh - 1;
+        const sy = by * step < srcBh ? by * step : srcBh - 1;
         const rowBase = srcOffset + sy * srcBytesPerRow;
         for (let bx = 0; bx < dstBw; bx++) {
-          const sx = bx * 2 < srcBw ? bx * 2 : srcBw - 1;
+          const sx = bx * step < srcBw ? bx * step : srcBw - 1;
           const si = rowBase + sx * bpp;
           for (let k = 0; k < bpp; k++) out[di++] = srcBytes[si + k];
         }
@@ -1410,18 +1416,21 @@ function pcInstallMipDrop(device, report = null) {
       const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
 
       // Path A: Giant 1-mip BC1-BC7 textures guaranteed to use Cemu's >4 MiB one-shot stagingTmp
+      // (>=3584px -> 4x block-subsample saving 93.8% VRAM; smaller >4 MiB -> 2x saving 75%)
       if (mips === 1 && w >= 64 && h >= 64) {
         const bpp = /^bc[14]/.test(fmt) ? 8 : 16;
         const bw = Math.ceil(w / 4), bh = Math.ceil(h / 4);
         const rowPitch = ((bw * bpp) + 255) & ~255;
         if (rowPitch * bh > ONE_SHOT_MIN) {
-          const nw = Math.max(4, (w >> 1) & ~3);
-          const nh = Math.max(4, (h >> 1) & ~3);
+          const shift = (w >= 3584 && h >= 3584) ? 2 : 1;
+          const step = 1 << shift;
+          const nw = Math.max(4, (w >> shift) & ~3);
+          const nh = Math.max(4, (h >> shift) & ~3);
           if (nw < w && nh < h) {
             const newSize = Array.isArray(sz) ? [nw, nh, z] : { ...sz, width: nw, height: nh };
             const tex = makeTexture({ ...d, size: newSize });
             const saved = texBytes(w, h, z, fmt, 1) - texBytes(nw, nh, z, fmt, 1);
-            const info = { w, h, nw, nh, bw, bh, nbw: nw >> 2, nbh: nh >> 2, bpp, saved, destroyed: false };
+            const info = { w, h, nw, nh, bw, bh, nbw: nw >> 2, nbh: nh >> 2, bpp, shift, step, saved, destroyed: false };
             halved.set(tex, info);
             const origDestroy = tex.destroy.bind(tex);
             tex.destroy = () => {
@@ -1444,7 +1453,8 @@ function pcInstallMipDrop(device, report = null) {
         }
       }
 
-      // Path B: Mipmapped BC1-BC7 textures (V52.3/V54.2 proven curve, 64px floor, <=128px BC4/BC5 protected)
+      // Path B: Mipmapped BC1-BC7 textures (32px floor for >=256px textures to guarantee
+      // solid iOS peak track-load headroom, while keeping <=128px BC4/BC5 eye/decal maps intact!)
       if (mips >= 2) {
         const align = 4;
         const maxDim = Math.max(w, h);
@@ -1453,13 +1463,13 @@ function pcInstallMipDrop(device, report = null) {
         if (isMaskOrNormal && maxDim <= 128) {
           want = 0; // Preserve <=128px BC4/BC5 eye, smoke, and decal maps intact!
         } else {
-          if (maxDim >= 1024) want = 4;
-          else if (maxDim >= 512) want = 3;
-          else if (maxDim >= 256) want = 2;
+          if (maxDim >= 1024) want = 5;
+          else if (maxDim >= 512) want = 4;
+          else if (maxDim >= 256) want = 3;
           else if (maxDim >= 128) want = 1;
           want = Math.min(want, mips - 1);
         }
-        const minFloor = 64;
+        const minFloor = maxDim >= 256 ? 32 : 64;
         let drop = 0;
         for (let k = want; k >= 1; k--) {
           const div = align * (1 << k);
@@ -1517,7 +1527,7 @@ function pcInstallMipDrop(device, report = null) {
     if (hInfo && data) {
       const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
       const srcU8 = isBuf ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      const { out, outRow } = subsampleBC(srcU8, layout?.offset || 0, layout?.bytesPerRow || (hInfo.bw * hInfo.bpp), hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp);
+      const { out, outRow } = subsampleBC(srcU8, layout?.offset || 0, layout?.bytesPerRow || (hInfo.bw * hInfo.bpp), hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp, hInfo.step);
       uploadHalvedStripes(dst, hInfo, out, outRow);
       stats.halvedUploads++;
       if (report) report({ ...stats });
@@ -1565,7 +1575,7 @@ function pcInstallMipDrop(device, report = null) {
       if (hInfo && st && st.bytes && !st.native) {
         const { out, outRow } = subsampleBC(
           st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
-          hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp
+          hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp, hInfo.step
         );
         st.bytes = null;
         uploadHalvedStripes(dst, hInfo, out, outRow);
@@ -1586,15 +1596,16 @@ function pcInstallMipDrop(device, report = null) {
       const sH = src && halved.get(src.texture);
       const dH = dst && halved.get(dst.texture);
       if (sH || dH) {
+        const shf = (sH || dH).shift || 1;
         const sw = size?.width ?? size?.[0] ?? 4, sh = size?.height ?? size?.[1] ?? 4, sz = size?.depthOrArrayLayers ?? size?.[2] ?? 1;
         const maxW = Math.min(sH ? sH.nw : (src.texture?.width || sw), dH ? dH.nw : (dst.texture?.width || sw));
         const maxH = Math.min(sH ? sH.nh : (src.texture?.height || sh), dH ? dH.nh : (dst.texture?.height || sh));
-        const nw = Math.max(4, Math.min(maxW, (sw >> 1) & ~3));
-        const nh = Math.max(4, Math.min(maxH, (sh >> 1) & ~3));
+        const nw = Math.max(4, Math.min(maxW, (sw >> shf) & ~3));
+        const nh = Math.max(4, Math.min(maxH, (sh >> shf) & ~3));
         const scaleOrig = (o, h) => {
           if (!o || !h) return o;
           const ox = o.x ?? o[0] ?? 0, oy = o.y ?? o[1] ?? 0, oz = o.z ?? o[2] ?? 0;
-          return [Math.min(h.nw - nw, (ox >> 1) & ~3), Math.min(h.nh - nh, (oy >> 1) & ~3), oz];
+          return [Math.min(h.nw - nw, (ox >> h.shift) & ~3), Math.min(h.nh - nh, (oy >> h.shift) & ~3), oz];
         };
         const nSrc = sH ? { ...src, origin: scaleOrig(src.origin, sH) } : src;
         const nDst = dH ? { ...dst, origin: scaleOrig(dst.origin, dH) } : dst;

@@ -37,7 +37,7 @@ function freezeSample(){
 }
 setInterval(freezeSample,1000);
 
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:"73",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:"74",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}

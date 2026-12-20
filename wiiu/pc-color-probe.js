@@ -50,7 +50,7 @@ function pcInstallColorProbe(device, report) {
       const z = d.size.depthOrArrayLayers ?? d.size[2] ?? 1;
       tracked.set(t, {
         dim: d.dimension || "2d", fmt, w, h, z, mips: d.mipLevelCount || 1, usage: d.usage || 0,
-        rp: 0, slices: new Set(), b2t: 0, t2t: 0, wt: 0, swz: new Set(), destroyed: false
+        rp: 0, lastSubmit: 0, slices: new Set(), b2t: 0, t2t: 0, wt: 0, swz: new Set(), destroyed: false
       });
     }
     const origView = t.createView.bind(t);
@@ -92,6 +92,7 @@ function pcInstallColorProbe(device, report) {
           const m = tex && tracked.get(tex);
           if (m) {
             m.rp++;
+            m.lastSubmit = submits;
             if (ca.depthSlice !== undefined && m.slices.size < 64) m.slices.add(ca.depthSlice);
           }
         }
@@ -228,10 +229,10 @@ function pcInstallColorProbe(device, report) {
     running = true;
     try {
       const luts = [], rts = [];
-      const entries = [...tracked.entries()];
+      const entries = [...tracked.entries()].filter(([, m]) => !m.destroyed);
+      // Sample all 3D LUTs first (up to 6)
       for (const [tex, m] of entries) {
-        if (m.destroyed) continue;
-        if (m.dim === "3d" && luts.length < 4) {
+        if (m.dim === "3d" && luts.length < 6) {
           const px = await sampleTex(tex, m);
           luts.push({
             s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
@@ -239,16 +240,21 @@ function pcInstallColorProbe(device, report) {
             swz: [...m.swz],
             px // [000, R, G, B, W, midB]
           });
-        } else if (m.dim === "2d" && m.rp > 0 && rts.length < 10) {
-          const px = await sampleTex(tex, m);
-          // Skip all-black unrendered targets to keep PCLOG compact
-          const nonZero = Array.isArray(px) && px.some(c => c[0] > 2 || c[1] > 2 || c[2] > 2);
-          if (nonZero || /snorm|rg11/.test(m.fmt)) {
-            rts.push({
-              s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
-              rp: m.rp, swz: [...m.swz], px
-            });
-          }
+        }
+      }
+      // Sort 2D RTs by most recently rendered so active in-race RTs always appear ahead of menu RTs
+      const rts2d = entries
+        .filter(([, m]) => m.dim === "2d" && m.rp > 0)
+        .sort((a, b) => (b[1].lastSubmit - a[1].lastSubmit) || (b[1].rp - a[1].rp));
+      for (const [tex, m] of rts2d) {
+        if (rts.length >= 10) break;
+        const px = await sampleTex(tex, m);
+        const nonZero = Array.isArray(px) && px.some(c => c[0] > 2 || c[1] > 2 || c[2] > 2);
+        if (nonZero || /snorm|rg11/.test(m.fmt)) {
+          rts.push({
+            s: `${m.fmt}:${m.w}x${m.h}x${m.z}`,
+            rp: m.rp, swz: [...m.swz], px
+          });
         }
       }
       const swzSummary = {};
@@ -264,7 +270,7 @@ function pcInstallColorProbe(device, report) {
 
   // Zero overhead during menu & track loading (menu already proved healthy blue [17,179,239]):
   // only capture cleanly once inside the race!
-  const triggerPoints = [9600, 10600, 11500];
+  const triggerPoints = [9200, 10200, 11200];
   let nextIdx = 0;
   const origSubmit = q.submit.bind(q);
   q.submit = function(cbs) {

@@ -64,7 +64,7 @@ with sync_playwright() as p:
         const enc = d.createCommandEncoder();
         const buf0 = d.createBuffer({{ size: 256 * 256 * 8, usage: 12 }});
         enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 2048 }}, {{ texture: t1, mipLevel: 0 }}, [1024, 1024, 1]);
-        enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 256 }}, {{ texture: t1, mipLevel: 4 }}, [64, 64, 1]);
+        enc.copyBufferToTexture({{ buffer: buf0, bytesPerRow: 256 }}, {{ texture: t1, mipLevel: 5 }}, [32, 32, 1]);
         enc.copyBufferToTexture({{ buffer: stg, offset: 0, bytesPerRow: rowPitchA, rowsPerImage: bhA }}, {{ texture: tAtlas, mipLevel: 0 }}, [4092, 4096, 1]);
 
         // Sample tAtlas into a 4x4 RGBA8 render target and read back exact pixel!
@@ -108,16 +108,16 @@ with sync_playwright() as p:
     }}""")
     print(res)
     assert res["err"] is None, f"WebGPU validation error: {res['err']}"
-    assert res["t1w"] == 64 and res["t1m"] == 7
-    assert res["t2w"] == 64 and res["t2m"] == 7
+    assert res["t1w"] == 32 and res["t1m"] == 6
+    assert res["t2w"] == 32 and res["t2m"] == 6
     assert res["eyeW"] == 128
-    assert res["atlasW"] == 2044 and res["atlasH"] == 2048
+    assert res["atlasW"] == 1020 and res["atlasH"] == 1024
     assert res["atlasPx"] == [0, 255, 0, 255], f"Bad atlas pixel: {res['atlasPx']}"
     assert res["stats"]["count"] == 3
     assert res["stats"]["halvedCount"] == 1
     assert res["stats"]["halvedUploads"] == 1
-    assert res["stats"]["skippedUploads"] == 5 # mip 0..3 writeTexture + mip 0 copyBufferToTexture
-    assert res["liveBeforeDestroy"] > 7_000_000
+    assert res["stats"]["skippedUploads"] == 6 # mip 0..4 writeTexture + mip 0 copyBufferToTexture
+    assert res["liveBeforeDestroy"] > 8_500_000
     assert res["stats"]["liveSavedBytes"] == 0
     b.close()
     print("PASS test_mip_drop_v43")

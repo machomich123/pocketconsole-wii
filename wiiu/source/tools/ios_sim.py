@@ -593,13 +593,13 @@ async ({ shimCode, simCfg }) => {
     const px = await sampleTex2D(bc1.createView({ baseMipLevel: 0, mipLevelCount: 11 }));
     const pxSub = await sampleTex2D(bc1.createView({ baseMipLevel: 1, mipLevelCount: 4 }));
     const err = await device.popErrorScope();
-    const ok = !err && px[1] > 240 && px[0] < 10 && pxSub[1] > 240 && bc1.width <= 256 && bc1.width >= 64;
+    const ok = !err && px[1] > 240 && px[0] < 10 && pxSub[1] > 240 && bc1.width <= 256 && bc1.width >= 32;
     results.tests.T3_bc1_mipdrop_fidelity = { ok, physW: bc1.width, px, err: err?.message || null };
-    if (!ok) results.failures.push(`T3_BC1_MIPDROP_FAIL: physW=${bc1.width} (want 64..256), px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
+    if (!ok) results.failures.push(`T3_BC1_MIPDROP_FAIL: physW=${bc1.width} (want 32..256), px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
     bc1.destroy();
   }
 
-  // T4: BC5 normal/eye/smoke fidelity: 512px -> 64..256px AND 128px eye/smoke stays 128px intact!
+  // T4: BC5 normal/eye/smoke fidelity: 512px -> 32..256px AND 128px eye/smoke stays 128px intact!
   {
     device.pushErrorScope("validation");
     const bc5Big = device.createTexture({ size: [512, 512, 1], format: "bc5-rg-unorm", mipLevelCount: 10, usage: 7 });
@@ -616,9 +616,9 @@ async ({ shimCode, simCfg }) => {
     const pxBig = await sampleTex2D(bc5Big.createView());
     const pxEye = await sampleTex2D(bc5Eye.createView());
     const err = await device.popErrorScope();
-    const ok = !err && bc5Big.width >= 64 && bc5Big.width <= 256 && bc5Eye.width === 128 && Math.abs(pxBig[0] - 200) <= 6 && Math.abs(pxEye[0] - 200) <= 6;
+    const ok = !err && bc5Big.width >= 32 && bc5Big.width <= 256 && bc5Eye.width === 128 && Math.abs(pxBig[0] - 200) <= 6 && Math.abs(pxEye[0] - 200) <= 6;
     results.tests.T4_bc5_normal_eye_fidelity = { ok, bigW: bc5Big.width, eyeW: bc5Eye.width, pxBig, err: err?.message || null };
-    if (!ok) results.failures.push(`T4_BC5_FIDELITY_FAIL: bigW=${bc5Big.width} (want 64..256), eyeW=${bc5Eye.width} (want 128), err=${err?.message || "none"}`);
+    if (!ok) results.failures.push(`T4_BC5_FIDELITY_FAIL: bigW=${bc5Big.width} (want 32..256), eyeW=${bc5Eye.width} (want 128), err=${err?.message || "none"}`);
     bc5Big.destroy(); bc5Eye.destroy();
   }
 
