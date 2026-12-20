@@ -1063,7 +1063,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=82":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=83":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");

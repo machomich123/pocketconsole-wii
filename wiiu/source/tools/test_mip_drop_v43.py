@@ -110,10 +110,10 @@ with sync_playwright() as p:
     assert res["err"] is None, f"WebGPU validation error: {res['err']}"
     assert res["t1w"] == 32 and res["t1m"] == 6
     assert res["t2w"] == 32 and res["t2m"] == 6
-    assert res["eyeW"] == 128
+    assert res["eyeW"] == 64
     assert res["atlasW"] == 1020 and res["atlasH"] == 1024
     assert res["atlasPx"] == [0, 255, 0, 255], f"Bad atlas pixel: {res['atlasPx']}"
-    assert res["stats"]["count"] == 3
+    assert res["stats"]["count"] == 4
     assert res["stats"]["halvedCount"] == 1
     assert res["stats"]["halvedUploads"] == 1
     assert res["stats"]["skippedUploads"] == 6 # mip 0..4 writeTexture + mip 0 copyBufferToTexture

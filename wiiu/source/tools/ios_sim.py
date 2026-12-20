@@ -633,9 +633,9 @@ async ({ shimCode, simCfg }) => {
     const pxBig = await sampleTex2D(bc5Big.createView());
     const pxEye = await sampleTex2D(bc5Eye.createView());
     const err = await device.popErrorScope();
-    const ok = !err && bc5Big.width >= 32 && bc5Big.width <= 256 && bc5Eye.width === 128 && Math.abs(pxBig[0] - 200) <= 6 && Math.abs(pxEye[0] - 200) <= 6;
+    const ok = !err && bc5Big.width >= 32 && bc5Big.width <= 256 && bc5Eye.width >= 64 && bc5Eye.width <= 128 && Math.abs(pxBig[0] - 200) <= 6 && Math.abs(pxEye[0] - 200) <= 6;
     results.tests.T4_bc5_normal_eye_fidelity = { ok, bigW: bc5Big.width, eyeW: bc5Eye.width, pxBig, err: err?.message || null };
-    if (!ok) results.failures.push(`T4_BC5_FIDELITY_FAIL: bigW=${bc5Big.width} (want 32..256), eyeW=${bc5Eye.width} (want 128), err=${err?.message || "none"}`);
+    if (!ok) results.failures.push(`T4_BC5_FIDELITY_FAIL: bigW=${bc5Big.width} (want 32..256), eyeW=${bc5Eye.width} (want 64..128), err=${err?.message || "none"}`);
     bc5Big.destroy(); bc5Eye.destroy();
   }
 

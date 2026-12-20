@@ -195,8 +195,8 @@ function pcInstallMipDrop(device, report = null) {
         const maxDim = Math.max(w, h);
         const isMaskOrNormal = /^bc[45]/.test(fmt);
         let want = 0;
-        if (isMaskOrNormal && maxDim <= 128) {
-          want = 0; // Preserve <=128px BC4/BC5 eye, smoke, and decal maps intact!
+        if (isMaskOrNormal && maxDim <= 64) {
+          want = 0; // Preserve <=64px BC4/BC5 micro-maps intact; 128px drops 1 mip (128->64, -75% VRAM)
         } else {
           if (maxDim >= 1024) want = 5;
           else if (maxDim >= 512) want = 4;
