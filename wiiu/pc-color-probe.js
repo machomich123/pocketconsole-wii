@@ -262,8 +262,9 @@ function pcInstallColorProbe(device, report) {
     }
   }
 
-  // Trigger automatically once in menu (~3000 submits) and once in-race (~9500 submits, then ~10500)
-  const triggerPoints = [3000, 9500, 10500, 12000];
+  // Zero overhead during menu & track loading (menu already proved healthy blue [17,179,239]):
+  // only capture cleanly once inside the race!
+  const triggerPoints = [9600, 10600, 11500];
   let nextIdx = 0;
   const origSubmit = q.submit.bind(q);
   q.submit = function(cbs) {

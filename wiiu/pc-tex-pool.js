@@ -1,7 +1,7 @@
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
 // across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences,
 // then auto-drain idle pooled Metal render targets back down to idleKeep once the burst finishes.
-function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 16, idleMs = 1500 } = {}) {
+function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 16, idleMs = 200 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
@@ -27,6 +27,13 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     return { key: `${w}x${h}x${z}`, bytes: w * h * z * 4 };
   }
 
+  function isLargeTrackAlloc(d) {
+    if (!d || !d.size) return false;
+    const w = d.size.width ?? d.size[0] ?? 0;
+    const h = d.size.height ?? d.size[1] ?? 0;
+    return w * h >= 512 * 512;
+  }
+
   function scheduleIdleTrim() {
     if (disabled || idleMs <= 0) return;
     if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
@@ -36,7 +43,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
   }
 
   function trimIdle() {
-    idleTimer = null;
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
     if (disabled || stats.pooled <= idleKeep) return;
     let freed = 0;
     // Drain largest key buckets first down to idleKeep so Metal frees page-aligned RT allocations
@@ -153,6 +160,9 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
         if (report && (stats.hits <= 5 || stats.hits % 64 === 0)) report({ ...stats });
         return item.tex;
       }
+    } else if (stats.pooled > idleKeep && isLargeTrackAlloc(d)) {
+      // Deterministic drain: as soon as large track/surface allocation starts, free idle cubemap RTs immediately!
+      trimIdle();
     }
     const tex = makeTexture(d);
     if (!info) return tex;
