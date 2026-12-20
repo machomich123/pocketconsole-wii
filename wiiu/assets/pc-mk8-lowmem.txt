@@ -22,7 +22,8 @@ overwriteHeight = 184
 [TextureRedefine]
 width = 1024
 height = 1024
-formats = 0x005
+formats = 0x005,0x80e,0x81d
+tileModesExcluded = 0x001
 overwriteWidth = 256
 overwriteHeight = 256
 
@@ -30,7 +31,8 @@ overwriteHeight = 256
 width = 1024
 height = 1024
 depth = 2
-formats = 0x005
+formats = 0x005,0x80e,0x81d
+tileModesExcluded = 0x001
 overwriteWidth = 256
 overwriteHeight = 256
 
