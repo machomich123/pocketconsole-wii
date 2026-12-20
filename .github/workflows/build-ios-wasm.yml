@@ -117,6 +117,7 @@ jobs:
           txt = txt.replace("return *(betype<T>*)(memory_base + address);", "return *(betype<T>*)webGuestPtr(address);")
           txt = txt.replace("*(betype<T>*)(memory_base + address) = value;", "*(betype<T>*)webGuestPtr(address) = value;")
           txt = txt.replace("0x23FF0000u", "0x09000000u")
+          txt = txt.replace("#define MEMORY_CODEAREA_SIZE\t\t\t\t(0x0E000000)", "#define MEMORY_CODEAREA_SIZE\t\t\t\t(0x04000000)")
           mh.write_text(txt)
 
           for mp in Path("/tmp/cemu-build/Cemu/src").rglob("MemPtr.h"):
