@@ -58,16 +58,18 @@ jobs:
           #   Total WASM = 0x6A000000 (1,696 MiB = 352 MiB BELOW iOS 2,048 MiB limit!)
           mm = Path("/tmp/cemu-build/web/src/platform/MemMapperWeb.cpp")
           s = mm.read_text()
-          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x17000000u")
+          s = s.replace("GUEST_BASE = 0x43FF0000u", "GUEST_BASE = 0x0F000000u")
           s = s.replace("HOST_HEAP_LIMIT = 0x23FF0000u", "HOST_HEAP_LIMIT = 0x09000000u")
-          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x67000000u")
+          s = s.replace("WASM_INITIAL_MEMORY = 0x94000000u", "WASM_INITIAL_MEMORY = 0x5F000000u")
 
           seg_table_code = """
           uint8* g_webSegBase[128] = { nullptr };
           static struct WebSegInit {
               WebSegInit() {
-                  for (uint32 i = 0; i < 40; i++) // 0x00..0x50 (Code + FULL 1,024 MiB MEM2)
+                  for (uint32 i = 0; i < 3; i++) // 0x00..0x06 (LOW0 + TRAMPOLINE + CODECAVE + 64 MiB TEXT_AREA)
                       g_webSegBase[i] = (uint8*)(0x17000000u + (i << 25));
+                  for (uint32 i = 7; i < 40; i++) // 0x0E..0x50 (CEMU_AREA + IOSU_AREA + FULL 1,024 MiB MEM2)
+                      g_webSegBase[i] = (uint8*)(0x1D000000u + ((i - 7) << 25));
                   g_webSegBase[0xE0 >> 1] = (uint8*)0x09000000u; // 0xE0..0xE2 FGBUCKET
                   g_webSegBase[0xE2 >> 1] = (uint8*)0x0B000000u; // 0xE2..0xE4 FGBUCKET
                   g_webSegBase[0xE8 >> 1] = (uint8*)0x0D000000u; // 0xE8..0xEA TILINGAPERTURE
@@ -96,9 +98,10 @@ jobs:
               "#ifndef WEB_GUEST_PTR_DEFINED\n"
               "#define WEB_GUEST_PTR_DEFINED\n"
               "extern uint8* g_webSegBase[128];\n"
-              "inline uint8* webGuestPtr(uint32 a) { return a >= 0xE0000000u ? (g_webSegBase[a >> 25] + (a & 0x1FFFFFFu)) : (memory_base + a); }\n"
+              "inline uint8* webGuestPtr(uint32 a) { return g_webSegBase[a >> 25] + (a & 0x1FFFFFFu); }\n"
               "inline uint32 webHostToGuest(const void* p) { uintptr_t a = (uintptr_t)p; "
-              "if (a >= 0x17000000u && a < 0x67000000u) return (uint32)(a - 0x17000000u); "
+              "if (a >= 0x1D000000u && a < 0x5F000000u) return 0x0E000000u + (uint32)(a - 0x1D000000u); "
+              "if (a >= 0x17000000u && a < 0x1D000000u) return (uint32)(a - 0x17000000u); "
               "if (a >= 0x09000000u && a < 0x0D000000u) return 0xE0000000u + (uint32)(a - 0x09000000u); "
               "if (a >= 0x0D000000u && a < 0x0F000000u) return 0xE8000000u + (uint32)(a - 0x0D000000u); "
               "if (a >= 0x0F000000u && a < 0x11000000u) return 0xF4000000u + (uint32)(a - 0x0F000000u); "
@@ -148,6 +151,7 @@ jobs:
 
           mc = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/MMU/MMU.cpp")
           mct = mc.read_text()
+          mct = mct.replace("0x02000000, 0x0C000000", "0x02000000, 0x04000000") # 64 MiB TEXT_AREA (0x02..0x06), saves 128 MiB!
           mct = mct.replace("return memory_base + physicalOffset;", "return webGuestPtr(physicalOffset);")
           mct = mct.replace("return (uint32)((uint8*)ptr - (uint8*)memory_base);", "return webHostToGuest(ptr);")
           mct = mct.replace("return memory_base + virtualOffset;", "return webGuestPtr(virtualOffset);")
@@ -169,7 +173,7 @@ jobs:
           s = cm.read_text()
           s = s.replace(
               "-sINITIAL_MEMORY=2483027968 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4294901760",
-              "-sINITIAL_MEMORY=1728053248 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1728053248"
+              "-sINITIAL_MEMORY=1593835520 -sALLOW_MEMORY_GROWTH=0 -sMAXIMUM_MEMORY=1593835520"
           )
           s = s.replace(
               "-sPTHREAD_POOL_SIZE=16 -sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1MB -sDEFAULT_PTHREAD_STACK_SIZE=512KB",
