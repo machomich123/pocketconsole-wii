@@ -213,9 +213,9 @@ def audit_static_bundle(root_dir, url_query):
     if buf_cache_mib > 32:
         failures.append(f"BUFFER_CACHE_BLOAT: {selected_wasm} allocates {buf_cache_mib} MiB LatteBufferCache (need <=32 MiB on iOS)")
 
-    # Check for quarter-screen bug in pc-mk8-lowmem.txt (1280x720 -> 640x360 with formatsExcluded=0x41A puts MK8 UI in top-left 1/4!)
+    # Check for quarter-screen bug in pc-mk8-lowmem.txt (ANY 1280x720 shrink breaks MK8 full-screen!)
     has_quarter_screen_bug = bool(
-        re.search(r'width\s*=\s*1280\s*\n\s*height\s*=\s*720\s*\n\s*formatsExcluded\s*=\s*0x41A[^\n]*\n[^\[]*overwriteWidth\s*=\s*640', lowmem_txt)
+        re.search(r'width\s*=\s*1280\s*\n\s*height\s*=\s*720\b[^\[]*overwriteWidth\s*=\s*(?:480|640|854|960)', lowmem_txt)
     )
     info["quarter_screen_bug"] = has_quarter_screen_bug
     if "lowmem" in flags and "raceprofile" in flags and has_quarter_screen_bug and actual_wasm_mib <= 1728:
