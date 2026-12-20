@@ -55,6 +55,14 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     failures = []
+    # Check 0: iOS Metal requires JSPI-suspending _wgpuDeviceCreateTexture pacing (prevents pipes=128 burst crash)
+    mobile_js = os.path.join('wiiu', 'build', 'cemu_web-mobile.js')
+    if os.path.exists(mobile_js):
+        mjs = open(mobile_js, encoding='utf-8', errors='replace').read()
+        if '_wgpuDeviceCreateTexture.isAsync=true' not in mjs or 'return pcQueueGuard?.texture(desc,ptr)??ptr' not in mjs:
+            failures.append('MISSING_JSPI_TEXTURE_PACING: _wgpuDeviceCreateTexture is not JSPI-suspended (causes iOS Metal pipes=128 burst crash!)')
+            print('STATUS: FAIL ->', failures, flush=True)
+            os._exit(1)
     with sync_playwright() as p:
         b = p.chromium.launch(
             headless=False,
