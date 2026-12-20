@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PocketConsole iOS Metal Texture/Color Diagnostic v6</title>
+<title>PocketConsole iOS Metal Texture/Color Diagnostic v7</title>
 <style>
   body { background:#0b1018; color:#e5e7eb; font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; padding:14px; margin:0; }
   .bar { display:flex; gap:10px; align-items:center; margin-bottom:12px; position:sticky; top:0; background:#0b1018; padding:6px 0; }
@@ -16,9 +16,9 @@
 <body>
 <div class="bar">
   <button id="copyBtn" type="button">Copy results</button>
-  <span id="summary">Running 18 Metal WebGPU tests…</span>
+  <span id="summary">Running 28 Metal WebGPU tests…</span>
 </div>
-<pre id="out">Starting v6 diagnostic…</pre>
+<pre id="out">Starting v7 diagnostic…</pre>
 <script src="./pc-soft-swizzle.js?v=71"></script>
 <script>
 (async () => {
@@ -35,7 +35,7 @@
   };
 
   try {
-    log("COLORCHECK v6 | UA: " + navigator.userAgent);
+    log("COLORCHECK v7 | UA: " + navigator.userAgent);
     if (!navigator.gpu) { log("FAIL: no navigator.gpu"); summary.textContent = "No WebGPU"; return; }
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) { log("FAIL: no adapter"); summary.textContent = "No adapter"; return; }
@@ -316,6 +316,118 @@
       await device.queue.onSubmittedWorkDone();
       check("16.3d-rg11-separateSubmits-loadOpLoad", await runFS(fs3d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [204, 204, 227, 255]);
       t.destroy();
+    }
+
+    // 17-23: Exact MK8 8x8x8 3D rg11b10ufloat LUT upload & copy paths (caught broken z=7 in V74 colorProbe!)
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const fs3dZ0 = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSampleLevel(t,s,vec3f(0.5,0.5,0.03),0.0);}`;
+      const fs3dZ7 = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSampleLevel(t,s,vec3f(0.5,0.5,0.97),0.0);}`;
+      const packR = 0x3C0;                        // (1.0, 0.0, 0.0) in R11G11B10_FLOAT
+      const packB = (0x1E0 << 22) >>> 0;          // (0.0, 0.0, 1.0) in R11G11B10_FLOAT
+      const packW = (0x3C0 | (0x3C0 << 11) | (0x1E0 << 22)) >>> 0; // (1.0, 1.0, 1.0)
+
+      // 17. Exact Cemu PassCopyBack: render into 2D proxy (64x64) -> copyTextureToTexture(2D -> 3D 8x8x8, origin=[0,0,z], size=[8,8,1])
+      {
+        const proxy = device.createTexture({ size: [64, 64, 1], format: "rg11b10ufloat", usage: 23 });
+        const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        const enc = device.createCommandEncoder();
+        for (let z = 0; z < 8; z++) {
+          const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(${z===0?1:0},0.0,${(z/7).toFixed(4)},1.0);}` });
+          const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+          const rp = enc.beginRenderPass({ colorAttachments: [{ view: proxy.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+          rp.setPipeline(pipe); rp.draw(3); rp.end();
+          enc.copyTextureToTexture({ texture: proxy, origin: [0, 0, 0] }, { texture: lut, origin: [0, 0, z] }, [8, 8, 1]);
+        }
+        device.queue.submit([enc.finish()]);
+        check("17a.t2t-2d-to-3d-8x8x8-z0", await runFS(fs3dZ0, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [255, 0, 0, 255]);
+        check("17b.t2t-2d-to-3d-8x8x8-z7", await runFS(fs3dZ7, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+        proxy.destroy(); lut.destroy();
+      }
+
+      // 18. Exact Cemu texture_loadSlice: 8 separate copyBufferToTexture calls to 3D 8x8x8 with dst.origin=[0,0,z], size=[8,8,1]
+      {
+        const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        const sliceBytes = 256 * 8;
+        const bufData = new Uint8Array(sliceBytes * 8);
+        const dv = new DataView(bufData.buffer);
+        for (let z = 0; z < 8; z++) {
+          const val = z === 0 ? packR : (z === 7 ? packB : packW);
+          for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) dv.setUint32(z * sliceBytes + y * 256 + x * 4, val, true);
+        }
+        const b = device.createBuffer({ size: bufData.byteLength, usage: 12 });
+        device.queue.writeBuffer(b, 0, bufData);
+        const enc = device.createCommandEncoder();
+        for (let z = 0; z < 8; z++) {
+          enc.copyBufferToTexture({ buffer: b, offset: z * sliceBytes, bytesPerRow: 256, rowsPerImage: 8 }, { texture: lut, origin: [0, 0, z] }, [8, 8, 1]);
+        }
+        device.queue.submit([enc.finish()]);
+        check("18a.b2t-perSlice-8x8x8-z0", await runFS(fs3dZ0, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [255, 0, 0, 255]);
+        check("18b.b2t-perSlice-8x8x8-z7", await runFS(fs3dZ7, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+        lut.destroy(); b.destroy();
+      }
+
+      // 19. Exact Cemu BeginPassForFBO proxy load: copyTextureToTexture(3D 8x8x8 origin=[0,0,7] -> 2D proxy [0,0,0])
+      {
+        const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        const proxy = device.createTexture({ size: [64, 64, 1], format: "rg11b10ufloat", usage: 23 });
+        const v3 = lut.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1 });
+        const fsR = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(1,0,0,1);}` });
+        const fsB = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0,0,1,1);}` });
+        const pR = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsR, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+        const pB = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsB, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+        const enc = device.createCommandEncoder();
+        for (let z = 0; z < 8; z++) {
+          const rp = enc.beginRenderPass({ colorAttachments: [{ view: v3, depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+          rp.setPipeline(z === 7 ? pB : pR); rp.draw(3); rp.end();
+        }
+        enc.copyTextureToTexture({ texture: lut, origin: [0, 0, 7] }, { texture: proxy, origin: [0, 0, 0] }, [8, 8, 1]);
+        device.queue.submit([enc.finish()]);
+        const fs2dPx = `@group(0) @binding(0) var t:texture_2d<f32>;@fragment fn main()->@location(0) vec4f{return textureLoad(t,vec2i(4,4),0);}`;
+        check("19.t2t-3d-to-2d-8x8x8-z7", await runFS(fs2dPx, [{ binding: 0, resource: proxy.createView() }]), [0, 0, 255, 255]);
+        // 20. 3D -> 3D copyTextureToTexture at origin=[0,0,7]
+        const lut2 = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        const enc2 = device.createCommandEncoder();
+        enc2.copyTextureToTexture({ texture: lut, origin: [0, 0, 7] }, { texture: lut2, origin: [0, 0, 7] }, [8, 8, 1]);
+        device.queue.submit([enc2.finish()]);
+        check("20.t2t-3d-to-3d-8x8x8-z7", await runFS(fs3dZ7, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut2.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+        lut.destroy(); lut2.destroy(); proxy.destroy();
+      }
+
+      // 21. Candidate FIX: render-pass textureLoad blit 2D proxy -> 3D 8x8x8 with depthSlice=z
+      {
+        const proxy = device.createTexture({ size: [64, 64, 1], format: "rg11b10ufloat", usage: 23 });
+        const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        const fsBlit = device.createShaderModule({ code: `@group(0) @binding(0) var t:texture_2d<f32>;@fragment fn main(@builtin(position) p:vec4f)->@location(0) vec4f{return textureLoad(t,vec2i(i32(p.x),i32(p.y)),0);}` });
+        const pBlit = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsBlit, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+        const bg = device.createBindGroup({ layout: pBlit.getBindGroupLayout(0), entries: [{ binding: 0, resource: proxy.createView() }] });
+        const v3 = lut.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1 });
+        const enc = device.createCommandEncoder();
+        for (let z = 0; z < 8; z++) {
+          const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(${z===0?1:0},0.0,${(z/7).toFixed(4)},1.0);}` });
+          const pDraw = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+          const rp1 = enc.beginRenderPass({ colorAttachments: [{ view: proxy.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+          rp1.setPipeline(pDraw); rp1.draw(3); rp1.end();
+          const rp2 = enc.beginRenderPass({ colorAttachments: [{ view: v3, depthSlice: z, loadOp: "load", storeOp: "store" }] });
+          rp2.setViewport(0, 0, 8, 8, 0, 1); rp2.setScissorRect(0, 0, 8, 8);
+          rp2.setPipeline(pBlit); rp2.setBindGroup(0, bg); rp2.draw(3); rp2.end();
+        }
+        device.queue.submit([enc.finish()]);
+        check("21a.FIX-blit-2d-to-3d-z0", await runFS(fs3dZ0, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [255, 0, 0, 255]);
+        check("21b.FIX-blit-2d-to-3d-z7", await runFS(fs3dZ7, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+        proxy.destroy(); lut.destroy();
+      }
+
+      // 22. queue.writeTexture per-slice to 3D 8x8x8 origin=[0,0,z]
+      {
+        const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+        for (let z = 0; z < 8; z++) {
+          const d = new Uint32Array(64).fill(z === 0 ? packR : (z === 7 ? packB : packW));
+          device.queue.writeTexture({ texture: lut, origin: [0, 0, z] }, d, { bytesPerRow: 32, rowsPerImage: 8 }, [8, 8, 1]);
+        }
+        check("22a.writeTex-perSlice-8x8x8-z0", await runFS(fs3dZ0, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [255, 0, 0, 255]);
+        check("22b.writeTex-perSlice-8x8x8-z7", await runFS(fs3dZ7, [{ binding: 0, resource: sampNear }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+        lut.destroy();
+      }
     }
 
     await device.queue.onSubmittedWorkDone();
