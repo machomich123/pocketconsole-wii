@@ -166,11 +166,14 @@ jobs:
           print("Patched MMU.h + MMU.cpp + PPCInterpreterImpl.cpp OK")
 
           # 2b. Patch LatteBufferCache_init from 128 MiB -> 32 MiB (-96 MiB resident GPU RAM for ALL Wii U games!)
-          lt = Path("/tmp/cemu-build/Cemu/src/Cafe/HW/Latte/Core/Latte.cpp")
-          ltt = lt.read_text()
-          assert "LatteBufferCache_init(128 * 1024 * 1024);" in ltt
-          lt.write_text(ltt.replace("LatteBufferCache_init(128 * 1024 * 1024);", "LatteBufferCache_init(32 * 1024 * 1024);"))
-          print("Patched LatteBufferCache_init -> 32 MiB OK")
+          patched_bc = False
+          for lf in Path("/tmp/cemu-build/Cemu/src/Cafe/HW/Latte").rglob("*.cpp"):
+              ltt = lf.read_text(errors="ignore")
+              if "LatteBufferCache_init(128 * 1024 * 1024);" in ltt:
+                  lf.write_text(ltt.replace("LatteBufferCache_init(128 * 1024 * 1024);", "LatteBufferCache_init(32 * 1024 * 1024);"))
+                  print(f"Patched LatteBufferCache_init -> 32 MiB in {lf.name} OK")
+                  patched_bc = True
+          assert patched_bc, "LatteBufferCache_init(128 * 1024 * 1024) not found"
 
           # 3. CMakeLists.txt: INITIAL_MEMORY=1648 MiB (0x67000000 = 1728053248, fixed), lean pthreads/stacks (pool=1)
           cm = Path("/tmp/cemu-build/web/CMakeLists.txt")
