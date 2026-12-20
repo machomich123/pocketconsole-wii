@@ -43,9 +43,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--url-query', required=True)
     ap.add_argument('--game', default=r'C:\Users\wilma\Downloads\Mario Kart 8 (USA).wua')
-    ap.add_argument('--wasm-mib', type=int, default=1648)
-    ap.add_argument('--seconds', type=int, default=165)
-    ap.add_argument('--budget-mib', type=int, default=1920)
+    ap.add_argument('--wasm-mib', type=int, default=1600)
+    ap.add_argument('--seconds', type=int, default=215)
+    ap.add_argument('--budget-mib', type=int, default=2048)
     ap.add_argument('--out-dir', default=r'C:\Users\wilma\.gemini\antigravity\brain\618b7292-36d6-463c-b322-deed5b7ce519\scratch\sim_v2')
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
@@ -115,7 +115,7 @@ def main():
             if pipes > peak_pipes: peak_pipes = pipes
             if st and st.get('draws'): last_draws = st['draws']
             fps = st.get('fps') if st else None
-            est_ios = args.wasm_mib + phys_tex_mb + 150
+            est_ios = args.wasm_mib + phys_tex_mb + 250
             if est_ios > peak_ios: peak_ios = est_ios
 
             if pipes >= 280 and fps and fps >= 15:
