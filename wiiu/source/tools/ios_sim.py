@@ -120,6 +120,8 @@ def detect_wasm_buffer_cache_mib(wasm_bytes):
         (64, bytes.fromhex("41 80 80 80 a0 00")),
         (32, bytes.fromhex("41 80 80 80 90 00")),
         (16, bytes.fromhex("41 80 80 80 88 00")),
+        (32, bytes.fromhex("41 80 80 80 10")),
+        (16, bytes.fromhex("41 80 80 80 08")),
     ]
     for mib, pat in patterns:
         offs = []
@@ -131,7 +133,7 @@ def detect_wasm_buffer_cache_mib(wasm_bytes):
             offs.append(i)
             pos = i + 1
         for i in range(len(offs) - 2):
-            if (offs[i + 1] - offs[i], offs[i + 2] - offs[i + 1]) == (71, 93):
+            if (offs[i + 1] - offs[i], offs[i + 2] - offs[i + 1]) in ((71, 93), (70, 92)):
                 return mib
             if offs[i + 2] - offs[i] < 260 and 50 <= offs[i + 1] - offs[i] <= 110 and 60 <= offs[i + 2] - offs[i + 1] <= 130:
                 return mib
