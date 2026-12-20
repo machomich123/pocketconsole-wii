@@ -204,8 +204,13 @@ jobs:
               "blit(srcView, x, y, w, h);",
               "blit(srcView, 0.0f, 0.0f, (float)dstW, (float)dstH);"
           )
+          # Lean resident GPU rings (-18 MiB GPUProcess buffer RAM + -4 MiB CPU m_uniformMirror; keep STAGING_RING_SIZE=8 MiB for >4 MiB oneShot stagingTmp!)
+          wrs = wrs.replace("constexpr uint32 UNIFORM_RING_SIZE = 8 * 1024 * 1024;", "constexpr uint32 UNIFORM_RING_SIZE = 4 * 1024 * 1024;")
+          wrs = wrs.replace("constexpr uint32 INDEX_RING_SIZE = 8 * 1024 * 1024;", "constexpr uint32 INDEX_RING_SIZE = 2 * 1024 * 1024;")
+          wrs = wrs.replace("constexpr uint32 VERTEX_RING_SIZE = 12 * 1024 * 1024;", "constexpr uint32 VERTEX_RING_SIZE = 4 * 1024 * 1024;")
+          wrs = wrs.replace("constexpr uint32 VERTEX_RING_SIZE = 8 * 1024 * 1024;", "constexpr uint32 VERTEX_RING_SIZE = 4 * 1024 * 1024;")
           wr.write_text(wrs)
-          print("Patched zero-overlap 1,648 MiB segment table + 32 MiB bufferCache + 256B align + full-screen blit OK")
+          print("Patched zero-overlap 1,648 MiB segment table + 32 MiB bufferCache + lean GPU rings (-18 MiB) + 256B align + full-screen blit OK")
           PY
 
       - name: Configure and build cemu_web
