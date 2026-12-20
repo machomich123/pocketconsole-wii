@@ -137,7 +137,7 @@ function pcGpuTelemetry(device){
   const s=d.size, w=Number(s.width??s[0]??1),h=Number(s.height??s[1]??1),z=Number(s.depthOrArrayLayers??s[2]??1);
   const format=String(d.format||"");let block=1,bpp=4;
   if(/^bc[14]/.test(format)){block=4;bpp=8;}else if(/^bc/.test(format)){block=4;bpp=16;}
-  else if(/^r8/.test(format))bpp=1;else if(/^rg8|^r16/.test(format))bpp=2;else if(/^rgba16|^rg32/.test(format))bpp=8;else if(/^rgba32/.test(format))bpp=16;
+  else if(/^r8/.test(format))bpp=1;else if(/^rg8|^r16|^depth16/.test(format))bpp=2;else if(/^rgba16|^rg32/.test(format))bpp=8;else if(/^rgba32/.test(format))bpp=16;
   let total=0;for(let i=0;i<(d.mipLevelCount||1);i++)total+=Math.ceil(Math.max(1,w>>i)/block)*Math.ceil(Math.max(1,h>>i)/block)*(d.dimension==="3d"?Math.max(1,z>>i):z)*bpp*(d.sampleCount||1);
   return total;
  };
@@ -625,7 +625,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
   }
   device.createTexture = d => {
     const sz=d.size, w=sz?.width??sz?.[0], h=sz?.height??sz?.[1];
-    if(reduce && d.format==='bc1-rgba-unorm' && h===4096 && (w===4076||w===4092))atlas=true;
+    if(reduce && d.format==='bc1-rgba-unorm' && ((h===4096 && (w===4076||w===4092)) || (h===2048 && (w===2036||w===2044))))atlas=true;
     const candidate=reduce && atlas && w===side && h===side &&
       (sz.depthOrArrayLayers??sz[2]??1)===1 && (d.mipLevelCount??1)===1 &&
       (d.sampleCount??1)===1 && (d.dimension??'2d')==='2d';
@@ -780,8 +780,9 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
 
 /* pc-tex-pool.js */
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
-// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences.
-function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024 } = {}) {
+// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences,
+// then auto-drain idle pooled Metal render targets back down to idleKeep once the burst finishes.
+function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 16, idleMs = 1500 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
@@ -789,10 +790,11 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
   const live = new WeakSet();
   let retiring = [];
   let flushScheduled = false;
+  let idleTimer = null;
   let disabled = false;
   let totalHeld = 0;
   let heldBytes = 0;
-  const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, peakHeld: 0 };
+  const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, trimmed: 0, peakHeld: 0 };
 
   function matchInfo(d) {
     if (!d || d.format !== "rg11b10ufloat" || d.usage !== 23) return null;
@@ -806,8 +808,40 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     return { key: `${w}x${h}x${z}`, bytes: w * h * z * 4 };
   }
 
+  function scheduleIdleTrim() {
+    if (disabled || idleMs <= 0) return;
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+    if (stats.pooled > idleKeep) {
+      idleTimer = setTimeout(trimIdle, idleMs);
+    }
+  }
+
+  function trimIdle() {
+    idleTimer = null;
+    if (disabled || stats.pooled <= idleKeep) return;
+    let freed = 0;
+    // Drain largest key buckets first down to idleKeep so Metal frees page-aligned RT allocations
+    // before peak race track loading and shader compilation.
+    while (stats.pooled > idleKeep) {
+      let bestList = null;
+      for (const list of free.values()) {
+        if (list.length && (!bestList || list.length > bestList.length)) bestList = list;
+      }
+      if (!bestList) break;
+      const item = bestList.pop();
+      totalHeld = Math.max(0, totalHeld - 1);
+      heldBytes = Math.max(0, heldBytes - item.bytes);
+      stats.pooled = Math.max(0, stats.pooled - 1);
+      stats.trimmed++;
+      freed++;
+      try { item.origDestroy(); } catch {}
+    }
+    if (freed && report) report({ ...stats });
+  }
+
   function destroyAll() {
     disabled = true;
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
     for (const item of retiring) {
       try { item.origDestroy(); } catch {}
     }
@@ -843,6 +877,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
         stats.pooled++;
       }
     }
+    scheduleIdleTrim();
     if (report) report({ ...stats });
   }
 
@@ -895,6 +930,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
         stats.pooled--;
         stats.hits++;
         live.add(item.tex);
+        scheduleIdleTrim();
         if (report && (stats.hits <= 5 || stats.hits % 64 === 0)) report({ ...stats });
         return item.tex;
       }
@@ -903,6 +939,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     if (!info) return tex;
     stats.misses++;
     live.add(tex);
+    scheduleIdleTrim();
     const origDestroy = tex.destroy.bind(tex);
     tex.destroy = () => {
       if (!live.has(tex)) return;
@@ -922,20 +959,32 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     return tex;
   };
 
-  return { stats: () => ({ ...stats }), destroyAll };
+  return { stats: () => ({ ...stats }), trimIdle, destroyAll };
 }
 
 /* pc-mip-drop.js */
-// Safely drop top mip levels of non-render-target BC1-BC7 textures to cut ~100+ MiB
-// of live GPU texture memory on iOS Safari/Metal WITHOUT touching render targets,
-// RGBA8 UI/fonts, or lighting/LUT formats, while preserving small BC4/BC5 eye/smoke maps.
+// Safely reduce live GPU texture VRAM on iOS Safari/Metal across ALL Wii U games:
+// 1. Mipmapped non-RT 2D BC1-BC7 textures: drop top 1-4 mips (V52.3/V54.2 proven curve, 64px floor,
+//    protecting <=128px BC4/BC5 eye/smoke/decal maps and NEVER touching RGBA8 UI/fonts or render targets).
+// 2. Giant 1-mip non-RT 2D BC1-BC7 textures >4 MiB (e.g., 4092x4096 / 4076x4096 atlases uploaded via
+//    Cemu's one-shot stagingTmp): halve width & height (75% less VRAM) and block-subsample during upload,
+//    avoiding both the 8+ MiB native staging buffer and 75% of the live texture footprint.
 function pcInstallMipDrop(device, report = null) {
   const makeTexture = device.createTexture.bind(device);
+  const makeBuffer = device.createBuffer.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
   const q = device.queue;
   const origWriteTexture = q.writeTexture.bind(q);
+  const origWriteBuffer = q.writeBuffer.bind(q);
   const dropped = new WeakMap();
-  const stats = { count: 0, liveCount: 0, skippedUploads: 0, savedBytes: 0, liveSavedBytes: 0 };
+  const halved = new WeakMap();
+  const staging = new WeakMap();
+  const RACE_UNIT = 16 * 1024 * 1024;
+  const ONE_SHOT_MIN = 4 * 1024 * 1024;
+  const stats = {
+    count: 0, liveCount: 0, skippedUploads: 0, savedBytes: 0, liveSavedBytes: 0,
+    halvedCount: 0, halvedUploads: 0, halvedSavedBytes: 0
+  };
 
   function texBytes(w, h, z, fmt, mips) {
     let block = 1, bpp = 4;
@@ -944,7 +993,7 @@ function pcInstallMipDrop(device, report = null) {
     else if (/^rgba16|^rg32/.test(fmt)) { bpp = 8; }
     else if (/^rgba32/.test(fmt)) { bpp = 16; }
     else if (/^r8/.test(fmt)) { bpp = 1; }
-    else if (/^rg8|^r16/.test(fmt)) { bpp = 2; }
+    else if (/^rg8|^r16|^depth16/.test(fmt)) { bpp = 2; }
     let tot = 0;
     for (let i = 0; i < mips; i++) {
       const mw = Math.max(1, w >> i), mh = Math.max(1, h >> i);
@@ -952,6 +1001,105 @@ function pcInstallMipDrop(device, report = null) {
     }
     return tot;
   }
+
+  function materialize(st) {
+    if (!st.native) {
+      st.native = makeBuffer(st.desc);
+      if (st.bytes) origWriteBuffer(st.native, 0, st.bytes);
+      st.bytes = null;
+    }
+    return st.native;
+  }
+
+  function subsampleBC(srcBytes, srcOffset, srcBytesPerRow, srcBw, srcBh, dstBw, dstBh, bpp) {
+    const outRow = dstBw * bpp;
+    const out = new Uint8Array(outRow * dstBh);
+    const wordsPerBlock = bpp >> 2;
+    const aligned = ((srcBytes.byteOffset + srcOffset) & 3) === 0 && (srcBytesPerRow & 3) === 0;
+    if (aligned) {
+      const srcU32 = new Uint32Array(srcBytes.buffer, srcBytes.byteOffset + srcOffset, (srcBytes.byteLength - srcOffset) >>> 2);
+      const dstU32 = new Uint32Array(out.buffer);
+      const srcRowU32 = srcBytesPerRow >>> 2;
+      let di = 0;
+      for (let by = 0; by < dstBh; by++) {
+        const sy = by * 2 < srcBh ? by * 2 : srcBh - 1;
+        const rowBase = sy * srcRowU32;
+        for (let bx = 0; bx < dstBw; bx++) {
+          const sx = bx * 2 < srcBw ? bx * 2 : srcBw - 1;
+          let si = rowBase + sx * wordsPerBlock;
+          dstU32[di++] = srcU32[si++];
+          dstU32[di++] = srcU32[si++];
+          if (wordsPerBlock === 4) {
+            dstU32[di++] = srcU32[si++];
+            dstU32[di++] = srcU32[si++];
+          }
+        }
+      }
+    } else {
+      let di = 0;
+      for (let by = 0; by < dstBh; by++) {
+        const sy = by * 2 < srcBh ? by * 2 : srcBh - 1;
+        const rowBase = srcOffset + sy * srcBytesPerRow;
+        for (let bx = 0; bx < dstBw; bx++) {
+          const sx = bx * 2 < srcBw ? bx * 2 : srcBw - 1;
+          const si = rowBase + sx * bpp;
+          for (let k = 0; k < bpp; k++) out[di++] = srcBytes[si + k];
+        }
+      }
+    }
+    return { out, outRow };
+  }
+
+  function uploadHalvedStripes(dst, info, out, outRow) {
+    const z = dst.origin ? (dst.origin.z ?? dst.origin[2] ?? 0) : 0;
+    const maxStripeBytes = 1024 * 1024;
+    const rowsPerStripe = Math.max(1, Math.floor(maxStripeBytes / outRow));
+    for (let by = 0; by < info.nbh; by += rowsPerStripe) {
+      const count = Math.min(rowsPerStripe, info.nbh - by);
+      const slice = out.subarray(by * outRow, (by + count) * outRow);
+      origWriteTexture(
+        { texture: dst.texture, mipLevel: 0, origin: [0, by * 4, z], aspect: dst.aspect || "all" },
+        slice,
+        { bytesPerRow: outRow, rowsPerImage: count },
+        [info.nw, count * 4, 1]
+      );
+    }
+  }
+
+  device.createBuffer = d => {
+    // Intercept Cemu's one-shot stagingTmp (>4 MiB, excluding 16/32 MiB owned by pcRaceTransfer)
+    // so giant 1-mip BC uploads skip native staging allocation and can be block-subsampled cleanly.
+    if (d && d.label === "stagingTmp" && d.usage === 12 && !d.mappedAtCreation &&
+        d.size > ONE_SHOT_MIN && d.size !== RACE_UNIT && d.size !== 2 * RACE_UNIT) {
+      const st = { desc: { ...d }, bytes: null, native: null };
+      const handle = {
+        size: d.size, usage: d.usage, label: d.label,
+        destroy() { st.bytes = null; st.native?.destroy(); }
+      };
+      staging.set(handle, st);
+      return handle;
+    }
+    return makeBuffer(d);
+  };
+
+  q.writeBuffer = (buf, off, data, dataOffset = 0, size) => {
+    const st = staging.get(buf);
+    if (!st) return origWriteBuffer(buf, off, data, dataOffset, size);
+    if (!st.native && !off && data) {
+      const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
+      const elem = isBuf ? 1 : (data.BYTES_PER_ELEMENT || 1);
+      const baseOff = isBuf ? 0 : (data.byteOffset || 0);
+      const byteOff = baseOff + (dataOffset || 0) * elem;
+      const avail = (isBuf ? data.byteLength : data.byteLength) - (dataOffset || 0) * elem;
+      const byteLen = size !== undefined ? size * elem : avail;
+      if (byteLen > 0 && byteLen <= buf.size) {
+        const view = new Uint8Array(isBuf ? data : data.buffer, byteOff, byteLen);
+        st.bytes = view.slice();
+        return;
+      }
+    }
+    return origWriteBuffer(materialize(st), off, data, dataOffset, size);
+  };
 
   device.createTexture = d => {
     const fmt = String(d?.format || "");
@@ -961,78 +1109,126 @@ function pcInstallMipDrop(device, report = null) {
     const samples = d?.sampleCount ?? 1;
     // Strict safety: ONLY non-render-target 2D single-sample BC1-BC7 textures (never RGBA/UI/RT/LUT).
     const isBC = /^bc[1-7]/.test(fmt);
-    if (isBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
+    if (isBC && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
       const h = sz.height ?? sz[1] ?? 0;
       const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
-      const align = 4;
-      const maxDim = Math.max(w, h);
-      const isMaskOrNormal = /^bc[45]/.test(fmt);
-      let want = 0;
-      if (isMaskOrNormal) {
-        // Large BC4/BC5 normal/mask maps: keep >=128px crisp, protect <=128px eyes/smoke/decals!
-        if (maxDim >= 512 && mips >= 3) want = 2;
-        else if (maxDim >= 256 && mips >= 2) want = 1;
-      } else {
-        // Proven V46 BC1/BC2/BC3/BC7 curve (reaches MK8 race on iPhone): cuts 75-98.4% VRAM
-        if (maxDim >= 1024 && mips >= 4) want = 3;
-        else if (maxDim >= 256 && mips >= 3) want = 2;
-        else if (maxDim >= 128 && mips >= 2) want = 1;
-      }
-      const minFloor = isMaskOrNormal ? 128 : 64;
-      let drop = 0;
-      for (let k = want; k >= 1; k--) {
-        const div = align * (1 << k);
-        const nw = w >> k, nh = h >> k;
-        if (w >= div && h >= div && (w % div === 0) && (h % div === 0) && Math.max(nw, nh) >= minFloor) {
-          drop = k;
-          break;
+
+      // Path A: Giant 1-mip BC1-BC7 textures guaranteed to use Cemu's >4 MiB one-shot stagingTmp
+      if (mips === 1 && w >= 64 && h >= 64) {
+        const bpp = /^bc[14]/.test(fmt) ? 8 : 16;
+        const bw = Math.ceil(w / 4), bh = Math.ceil(h / 4);
+        const rowPitch = ((bw * bpp) + 255) & ~255;
+        if (rowPitch * bh > ONE_SHOT_MIN) {
+          const nw = Math.max(4, (w >> 1) & ~3);
+          const nh = Math.max(4, (h >> 1) & ~3);
+          if (nw < w && nh < h) {
+            const newSize = Array.isArray(sz) ? [nw, nh, z] : { ...sz, width: nw, height: nh };
+            const tex = makeTexture({ ...d, size: newSize });
+            const saved = texBytes(w, h, z, fmt, 1) - texBytes(nw, nh, z, fmt, 1);
+            const info = { w, h, nw, nh, bw, bh, nbw: nw >> 2, nbh: nh >> 2, bpp, saved, destroyed: false };
+            halved.set(tex, info);
+            const origDestroy = tex.destroy.bind(tex);
+            tex.destroy = () => {
+              if (!info.destroyed) {
+                info.destroyed = true;
+                stats.liveCount = Math.max(0, stats.liveCount - 1);
+                stats.liveSavedBytes = Math.max(0, stats.liveSavedBytes - saved);
+              }
+              return origDestroy();
+            };
+            stats.count++;
+            stats.liveCount++;
+            stats.halvedCount++;
+            stats.savedBytes += saved;
+            stats.liveSavedBytes += saved;
+            stats.halvedSavedBytes += saved;
+            if (report) report({ ...stats });
+            return tex;
+          }
         }
       }
-      if (drop > 0) {
-        const nw = w >> drop, nh = h >> drop, nm = mips - drop;
-        const newSize = Array.isArray(sz) ? [nw, nh, z] : { ...sz, width: nw, height: nh };
-        const tex = makeTexture({ ...d, size: newSize, mipLevelCount: nm });
-        const saved = texBytes(w, h, z, fmt, mips) - texBytes(nw, nh, z, fmt, nm);
-        const info = { drop, origMips: mips, newMips: nm, saved, destroyed: false };
-        dropped.set(tex, info);
-        const origCreateView = tex.createView.bind(tex);
-        tex.createView = vd => {
-          if (!vd || (vd.baseMipLevel === undefined && vd.mipLevelCount === undefined)) {
-            return origCreateView(vd);
+
+      // Path B: Mipmapped BC1-BC7 textures (V52.3/V54.2 proven curve, 64px floor, <=128px BC4/BC5 protected)
+      if (mips >= 2) {
+        const align = 4;
+        const maxDim = Math.max(w, h);
+        const isMaskOrNormal = /^bc[45]/.test(fmt);
+        let want = 0;
+        if (isMaskOrNormal && maxDim <= 128) {
+          want = 0; // Preserve <=128px BC4/BC5 eye, smoke, and decal maps intact!
+        } else {
+          if (maxDim >= 1024) want = 4;
+          else if (maxDim >= 512) want = 3;
+          else if (maxDim >= 256) want = 2;
+          else if (maxDim >= 128) want = 1;
+          want = Math.min(want, mips - 1);
+        }
+        const minFloor = 64;
+        let drop = 0;
+        for (let k = want; k >= 1; k--) {
+          const div = align * (1 << k);
+          const nw = w >> k, nh = h >> k;
+          if (w >= div && h >= div && (w % div === 0) && (h % div === 0) && Math.max(nw, nh) >= minFloor) {
+            drop = k;
+            break;
           }
-          const base = vd.baseMipLevel ?? 0;
-          const newBase = Math.max(0, Math.min(nm - 1, base - drop));
-          let next = { ...vd, baseMipLevel: newBase };
-          if (vd.mipLevelCount !== undefined) {
-            const end = base + vd.mipLevelCount;
-            const newEnd = Math.max(newBase + 1, Math.min(nm, end - drop));
-            next.mipLevelCount = newEnd - newBase;
-          }
-          return origCreateView(next);
-        };
-        const origDestroy = tex.destroy.bind(tex);
-        tex.destroy = () => {
-          if (!info.destroyed) {
-            info.destroyed = true;
-            stats.liveCount = Math.max(0, stats.liveCount - 1);
-            stats.liveSavedBytes = Math.max(0, stats.liveSavedBytes - saved);
-          }
-          return origDestroy();
-        };
-        stats.count++;
-        stats.liveCount++;
-        stats.savedBytes += saved;
-        stats.liveSavedBytes += saved;
-        if (report && (stats.count <= 5 || stats.count % 32 === 0)) report({ ...stats });
-        return tex;
+        }
+        if (drop > 0) {
+          const nw = w >> drop, nh = h >> drop, nm = mips - drop;
+          const newSize = Array.isArray(sz) ? [nw, nh, z] : { ...sz, width: nw, height: nh };
+          const tex = makeTexture({ ...d, size: newSize, mipLevelCount: nm });
+          const saved = texBytes(w, h, z, fmt, mips) - texBytes(nw, nh, z, fmt, nm);
+          const info = { drop, origMips: mips, newMips: nm, saved, destroyed: false };
+          dropped.set(tex, info);
+          const origCreateView = tex.createView.bind(tex);
+          tex.createView = vd => {
+            if (!vd || (vd.baseMipLevel === undefined && vd.mipLevelCount === undefined)) {
+              return origCreateView(vd);
+            }
+            const base = vd.baseMipLevel ?? 0;
+            const newBase = Math.max(0, Math.min(nm - 1, base - drop));
+            let next = { ...vd, baseMipLevel: newBase };
+            if (vd.mipLevelCount !== undefined) {
+              const end = base + vd.mipLevelCount;
+              const newEnd = Math.max(newBase + 1, Math.min(nm, end - drop));
+              next.mipLevelCount = newEnd - newBase;
+            }
+            return origCreateView(next);
+          };
+          const origDestroy = tex.destroy.bind(tex);
+          tex.destroy = () => {
+            if (!info.destroyed) {
+              info.destroyed = true;
+              stats.liveCount = Math.max(0, stats.liveCount - 1);
+              stats.liveSavedBytes = Math.max(0, stats.liveSavedBytes - saved);
+            }
+            return origDestroy();
+          };
+          stats.count++;
+          stats.liveCount++;
+          stats.savedBytes += saved;
+          stats.liveSavedBytes += saved;
+          if (report && (stats.count <= 5 || stats.count % 32 === 0)) report({ ...stats });
+          return tex;
+        }
       }
     }
     return makeTexture(d);
   };
 
   q.writeTexture = (dst, data, layout, size) => {
+    const hInfo = dst && halved.get(dst.texture);
+    if (hInfo && data) {
+      const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
+      const srcU8 = isBuf ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const { out, outRow } = subsampleBC(srcU8, layout?.offset || 0, layout?.bytesPerRow || (hInfo.bw * hInfo.bpp), hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp);
+      uploadHalvedStripes(dst, hInfo, out, outRow);
+      stats.halvedUploads++;
+      if (report) report({ ...stats });
+      return;
+    }
     const info = dst && dropped.get(dst.texture);
     if (info) {
       const lvl = dst.mipLevel || 0;
@@ -1046,16 +1242,70 @@ function pcInstallMipDrop(device, report = null) {
     const enc = makeEncoder(...args);
     const origB2T = enc.copyBufferToTexture.bind(enc);
     const origT2T = enc.copyTextureToTexture.bind(enc);
+    const origB2B = enc.copyBufferToBuffer?.bind(enc);
+    const origT2B = enc.copyTextureToBuffer?.bind(enc);
+    const origClear = enc.clearBuffer?.bind(enc);
+
+    if (origB2B) {
+      enc.copyBufferToBuffer = (src, sOff, dst, dOff, sz) => {
+        const sSt = staging.get(src), dSt = staging.get(dst);
+        return origB2B(sSt ? materialize(sSt) : src, sOff, dSt ? materialize(dSt) : dst, dOff, sz);
+      };
+    }
+    if (origT2B) {
+      enc.copyTextureToBuffer = (src, dst, sz) => {
+        const dSt = dst && staging.get(dst.buffer);
+        return origT2B(src, dSt ? { ...dst, buffer: materialize(dSt) } : dst, sz);
+      };
+    }
+    if (origClear) {
+      enc.clearBuffer = (buf, off, sz) => {
+        const st = staging.get(buf);
+        return origClear(st ? materialize(st) : buf, off, sz);
+      };
+    }
+
     enc.copyBufferToTexture = (src, dst, size) => {
+      const st = src && staging.get(src.buffer);
+      const hInfo = dst && halved.get(dst.texture);
+      if (hInfo && st && st.bytes && !st.native) {
+        const { out, outRow } = subsampleBC(
+          st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
+          hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp
+        );
+        st.bytes = null;
+        uploadHalvedStripes(dst, hInfo, out, outRow);
+        stats.halvedUploads++;
+        if (report) report({ ...stats });
+        return;
+      }
+      const nSrc = st ? { ...src, buffer: materialize(st) } : src;
       const info = dst && dropped.get(dst.texture);
       if (info) {
         const lvl = dst.mipLevel || 0;
         if (lvl < info.drop) { stats.skippedUploads++; return; }
-        return origB2T(src, { ...dst, mipLevel: lvl - info.drop }, size);
+        return origB2T(nSrc, { ...dst, mipLevel: lvl - info.drop }, size);
       }
-      return origB2T(src, dst, size);
+      return origB2T(nSrc, dst, size);
     };
     enc.copyTextureToTexture = (src, dst, size) => {
+      const sH = src && halved.get(src.texture);
+      const dH = dst && halved.get(dst.texture);
+      if (sH || dH) {
+        const sw = size?.width ?? size?.[0] ?? 4, sh = size?.height ?? size?.[1] ?? 4, sz = size?.depthOrArrayLayers ?? size?.[2] ?? 1;
+        const maxW = Math.min(sH ? sH.nw : (src.texture?.width || sw), dH ? dH.nw : (dst.texture?.width || sw));
+        const maxH = Math.min(sH ? sH.nh : (src.texture?.height || sh), dH ? dH.nh : (dst.texture?.height || sh));
+        const nw = Math.max(4, Math.min(maxW, (sw >> 1) & ~3));
+        const nh = Math.max(4, Math.min(maxH, (sh >> 1) & ~3));
+        const scaleOrig = (o, h) => {
+          if (!o || !h) return o;
+          const ox = o.x ?? o[0] ?? 0, oy = o.y ?? o[1] ?? 0, oz = o.z ?? o[2] ?? 0;
+          return [Math.min(h.nw - nw, (ox >> 1) & ~3), Math.min(h.nh - nh, (oy >> 1) & ~3), oz];
+        };
+        const nSrc = sH ? { ...src, origin: scaleOrig(src.origin, sH) } : src;
+        const nDst = dH ? { ...dst, origin: scaleOrig(dst.origin, dH) } : dst;
+        return origT2T(nSrc, nDst, [nw, nh, sz]);
+      }
       const sInfo = src && dropped.get(src.texture);
       const dInfo = dst && dropped.get(dst.texture);
       if (sInfo || dInfo) {

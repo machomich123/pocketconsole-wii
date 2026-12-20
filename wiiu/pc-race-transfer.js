@@ -65,7 +65,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
   }
   device.createTexture = d => {
     const sz=d.size, w=sz?.width??sz?.[0], h=sz?.height??sz?.[1];
-    if(reduce && d.format==='bc1-rgba-unorm' && h===4096 && (w===4076||w===4092))atlas=true;
+    if(reduce && d.format==='bc1-rgba-unorm' && ((h===4096 && (w===4076||w===4092)) || (h===2048 && (w===2036||w===2044))))atlas=true;
     const candidate=reduce && atlas && w===side && h===side &&
       (sz.depthOrArrayLayers??sz[2]??1)===1 && (d.mipLevelCount??1)===1 &&
       (d.sampleCount??1)===1 && (d.dimension??'2d')==='2d';

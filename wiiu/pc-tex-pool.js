@@ -1,6 +1,7 @@
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
-// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences.
-function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024 } = {}) {
+// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences,
+// then auto-drain idle pooled Metal render targets back down to idleKeep once the burst finishes.
+function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 16, idleMs = 1500 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
@@ -8,10 +9,11 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
   const live = new WeakSet();
   let retiring = [];
   let flushScheduled = false;
+  let idleTimer = null;
   let disabled = false;
   let totalHeld = 0;
   let heldBytes = 0;
-  const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, peakHeld: 0 };
+  const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, trimmed: 0, peakHeld: 0 };
 
   function matchInfo(d) {
     if (!d || d.format !== "rg11b10ufloat" || d.usage !== 23) return null;
@@ -25,8 +27,40 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     return { key: `${w}x${h}x${z}`, bytes: w * h * z * 4 };
   }
 
+  function scheduleIdleTrim() {
+    if (disabled || idleMs <= 0) return;
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+    if (stats.pooled > idleKeep) {
+      idleTimer = setTimeout(trimIdle, idleMs);
+    }
+  }
+
+  function trimIdle() {
+    idleTimer = null;
+    if (disabled || stats.pooled <= idleKeep) return;
+    let freed = 0;
+    // Drain largest key buckets first down to idleKeep so Metal frees page-aligned RT allocations
+    // before peak race track loading and shader compilation.
+    while (stats.pooled > idleKeep) {
+      let bestList = null;
+      for (const list of free.values()) {
+        if (list.length && (!bestList || list.length > bestList.length)) bestList = list;
+      }
+      if (!bestList) break;
+      const item = bestList.pop();
+      totalHeld = Math.max(0, totalHeld - 1);
+      heldBytes = Math.max(0, heldBytes - item.bytes);
+      stats.pooled = Math.max(0, stats.pooled - 1);
+      stats.trimmed++;
+      freed++;
+      try { item.origDestroy(); } catch {}
+    }
+    if (freed && report) report({ ...stats });
+  }
+
   function destroyAll() {
     disabled = true;
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
     for (const item of retiring) {
       try { item.origDestroy(); } catch {}
     }
@@ -62,6 +96,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
         stats.pooled++;
       }
     }
+    scheduleIdleTrim();
     if (report) report({ ...stats });
   }
 
@@ -114,6 +149,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
         stats.pooled--;
         stats.hits++;
         live.add(item.tex);
+        scheduleIdleTrim();
         if (report && (stats.hits <= 5 || stats.hits % 64 === 0)) report({ ...stats });
         return item.tex;
       }
@@ -122,6 +158,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     if (!info) return tex;
     stats.misses++;
     live.add(tex);
+    scheduleIdleTrim();
     const origDestroy = tex.destroy.bind(tex);
     tex.destroy = () => {
       if (!live.has(tex)) return;
@@ -141,5 +178,5 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 5
     return tex;
   };
 
-  return { stats: () => ({ ...stats }), destroyAll };
+  return { stats: () => ({ ...stats }), trimIdle, destroyAll };
 }
