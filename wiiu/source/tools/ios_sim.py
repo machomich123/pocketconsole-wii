@@ -94,10 +94,14 @@ def main():
         pg.screenshot(path=args.out_img)
         blk, rgb = check_pixels(args.out_img)
         print(f'PIXEL_CHECK: black={blk:.1f}% avgRGB=({rgb[0]:.1f},{rgb[1]:.1f},{rgb[2]:.1f})', flush=True)
+        qg_events = pg.evaluate('window.pcRunReport?.().current?.events?.filter(e=>/queue guard/i.test(String(e.data))).length || 0')
+        print(f'QUEUE_GUARD_EVENTS: {qg_events}', flush=True)
         if blk > 75.0:
             failures.append(f'BLACK_SCREEN: {blk:.1f}% black pixels')
-        if last_draws < 1000:
-            failures.append(f'NO_DRAWS: only {last_draws} draws')
+        if last_draws < 100000:
+            failures.append(f'DID_NOT_REACH_RACE_LOAD: only {last_draws} draws (need >=100000)')
+        if qg_events == 0:
+            failures.append('NO_GPU_PACING_AT_RACE_LOAD: pcQueueGuard emitted 0 pacing/fence events')
         b.close()
 
     print('=== SIMULATOR SUMMARY ===', flush=True)

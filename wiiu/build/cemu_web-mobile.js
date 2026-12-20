@@ -954,7 +954,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     if (acquired) { skipped++; return; }
     if (pending) return pending.promise;
     const serial = submitted;
-    waits++;
+    waits++; if (waits === 1 || waits % 50 === 0) emit("waits=" + waits + " sub=" + submitted + " done=" + completed + " ahead=" + maxAhead);
     let release;
     const promise = new Promise(resolve => { release = resolve; });
     pending = {promise, release};
