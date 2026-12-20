@@ -1,12 +1,13 @@
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
 // across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures in 460ms.
-function pcInstallTexPool(device, report = null, { maxPerKey = 16, maxTotal = 64 } = {}) {
+function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 160 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
   const free = new Map();
   const live = new WeakSet();
   let retiring = [];
+  let flushScheduled = false;
   let disabled = false;
   let totalHeld = 0;
   const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, peakHeld: 0 };
@@ -39,39 +40,63 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 16, maxTotal = 64
     stats.pooled = 0;
   }
 
+  function recycleBatch(batch) {
+    if (disabled) {
+      for (const item of batch) {
+        try { item.origDestroy(); } catch {}
+      }
+      return;
+    }
+    for (const item of batch) {
+      let list = free.get(item.key);
+      if (!list) { list = []; free.set(item.key, list); }
+      if (list.length >= maxPerKey) {
+        totalHeld--;
+        stats.evicted++;
+        try { item.origDestroy(); } catch {}
+      } else {
+        list.push(item);
+        stats.pooled++;
+      }
+    }
+    if (report) report({ ...stats });
+  }
+
+  function flushRetiring() {
+    flushScheduled = false;
+    if (disabled || !retiring.length) return;
+    const batch = retiring;
+    retiring = [];
+    q.onSubmittedWorkDone().then(() => {
+      recycleBatch(batch);
+      if (retiring.length && !flushScheduled) scheduleFlush();
+    }, () => {
+      for (const item of batch) {
+        try { item.origDestroy(); } catch {}
+      }
+      destroyAll();
+    });
+  }
+
+  function scheduleFlush() {
+    if (disabled || flushScheduled || !retiring.length) return;
+    flushScheduled = true;
+    q.onSubmittedWorkDone().then(() => {
+      flushScheduled = false;
+      if (disabled || !retiring.length) return;
+      const batch = retiring;
+      retiring = [];
+      recycleBatch(batch);
+    }, () => {
+      flushScheduled = false;
+      destroyAll();
+    });
+  }
+
   // Only recycle textures after the submit that may still reference them has completed on the GPU.
   q.submit = commandBuffers => {
     const res = origSubmit(commandBuffers);
-    if (!disabled && retiring.length) {
-      const batch = retiring;
-      retiring = [];
-      q.onSubmittedWorkDone().then(() => {
-        if (disabled) {
-          for (const item of batch) {
-            try { item.origDestroy(); } catch {}
-          }
-          return;
-        }
-        for (const item of batch) {
-          let list = free.get(item.key);
-          if (!list) { list = []; free.set(item.key, list); }
-          if (list.length >= maxPerKey) {
-            totalHeld--;
-            stats.evicted++;
-            try { item.origDestroy(); } catch {}
-          } else {
-            list.push(item);
-            stats.pooled++;
-          }
-        }
-        if (report) report({ ...stats });
-      }, () => {
-        for (const item of batch) {
-          try { item.origDestroy(); } catch {}
-        }
-        destroyAll();
-      });
-    }
+    if (!disabled && retiring.length) flushRetiring();
     return res;
   };
 
@@ -106,6 +131,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 16, maxTotal = 64
       totalHeld++;
       if (totalHeld > stats.peakHeld) stats.peakHeld = totalHeld;
       retiring.push({ tex, key, origDestroy });
+      if (!flushScheduled) scheduleFlush();
     };
     return tex;
   };

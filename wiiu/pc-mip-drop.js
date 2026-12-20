@@ -1,12 +1,13 @@
-// Aggressively drop top 1-3 mip levels of non-render-target mipmapped textures (BC & RGBA >=128px)
-// to minimize live GPU texture memory on iOS Safari/Metal.
+// Safely drop top 1-2 mip levels of large non-render-target BC1/BC2/BC3/BC7 textures
+// to cut ~80-94% of world-texture VRAM on iOS Safari/Metal WITHOUT corrupting render targets,
+// UI/fonts (RGBA8), lighting/LUTs, or BC4/BC5 normal/alpha/eye/smoke maps.
 function pcInstallMipDrop(device, report = null) {
   const makeTexture = device.createTexture.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
   const q = device.queue;
   const origWriteTexture = q.writeTexture.bind(q);
   const dropped = new WeakMap();
-  const stats = { count: 0, skippedUploads: 0, savedBytes: 0 };
+  const stats = { count: 0, liveCount: 0, skippedUploads: 0, savedBytes: 0, liveSavedBytes: 0 };
 
   function texBytes(w, h, z, fmt, mips) {
     let block = 1, bpp = 4;
@@ -30,29 +31,35 @@ function pcInstallMipDrop(device, report = null) {
     const usage = d?.usage ?? 0;
     const dim = d?.dimension ?? "2d";
     const samples = d?.sampleCount ?? 1;
-    const isBC = /^bc[1-7]/.test(fmt);
-    if (isBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
+    // Strict safety: ONLY non-render-target 2D single-sample BC1/BC2/BC3/BC7 textures (never RGBA/UI/RT/LUT/BC4/BC5).
+    const isColorBC = /^bc[1237]/.test(fmt);
+    if (isColorBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
       const h = sz.height ?? sz[1] ?? 0;
       const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
-      const align = isBC ? 4 : 1;
+      const align = 4;
       const maxDim = Math.max(w, h);
+      // Dropping 2 mips on >=512px saves 93.75% VRAM while keeping >=128-256px crisp detail.
+      // Dropping 1 mip on >=256px saves 75% VRAM while keeping >=128px detail.
       let want = 0;
-      if (maxDim >= 1024 && mips >= 5) want = 4;
-      else if (maxDim >= 512 && mips >= 4) want = 3;
-      else if (maxDim >= 128 && mips >= 3) want = 2;
-      else if (maxDim >= 64 && mips >= 2) want = 1;
+      if (maxDim >= 512 && mips >= 3) want = 2;
+      else if (maxDim >= 256 && mips >= 2) want = 1;
       let drop = 0;
       for (let k = want; k >= 1; k--) {
         const div = align * (1 << k);
-        if (w >= div && h >= div && (w % div === 0) && (h % div === 0)) { drop = k; break; }
+        const nw = w >> k, nh = h >> k;
+        if (w >= div && h >= div && (w % div === 0) && (h % div === 0) && Math.max(nw, nh) >= 128) {
+          drop = k;
+          break;
+        }
       }
       if (drop > 0) {
         const nw = w >> drop, nh = h >> drop, nm = mips - drop;
         const newSize = Array.isArray(sz) ? [nw, nh, z] : { ...sz, width: nw, height: nh };
         const tex = makeTexture({ ...d, size: newSize, mipLevelCount: nm });
-        const info = { drop, origMips: mips, newMips: nm };
+        const saved = texBytes(w, h, z, fmt, mips) - texBytes(nw, nh, z, fmt, nm);
+        const info = { drop, origMips: mips, newMips: nm, saved, destroyed: false };
         dropped.set(tex, info);
         const origCreateView = tex.createView.bind(tex);
         tex.createView = vd => {
@@ -69,8 +76,19 @@ function pcInstallMipDrop(device, report = null) {
           }
           return origCreateView(next);
         };
+        const origDestroy = tex.destroy.bind(tex);
+        tex.destroy = () => {
+          if (!info.destroyed) {
+            info.destroyed = true;
+            stats.liveCount = Math.max(0, stats.liveCount - 1);
+            stats.liveSavedBytes = Math.max(0, stats.liveSavedBytes - saved);
+          }
+          return origDestroy();
+        };
         stats.count++;
-        stats.savedBytes += texBytes(w, h, z, fmt, mips) - texBytes(nw, nh, z, fmt, nm);
+        stats.liveCount++;
+        stats.savedBytes += saved;
+        stats.liveSavedBytes += saved;
         if (report && (stats.count <= 5 || stats.count % 32 === 0)) report({ ...stats });
         return tex;
       }
