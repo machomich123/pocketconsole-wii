@@ -92,8 +92,8 @@ function pcInstallSwizzle(device){
  const trace=!!Module["pcShaderTrace"];
  let nativeCreated=0,logicalCreated=0;
  // Do not allocate a native WebGPU shader for unused base or swizzle variants.
- // Keep only a bounded LRU of materialized modules on the JS side.
- const nativeCache=new Map(),limit=8;
+ // Keep only a bounded LRU of materialized modules on the JS side (16 keeps shared VS hot without thrashing MTLLibrary).
+ const nativeCache=new Map(),limit=16;
  const hash=code=>{let h=2166136261;for(let i=0;i<code.length;i++)h=Math.imul(h^code.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,"0");};
  function makeShader(desc){
   const mod=lean?{}:shaderCreate(desc);
@@ -141,20 +141,24 @@ function pcInstallSwizzle(device){
   await new Promise(r=>setTimeout(r,32));lastDrain=device.pcGpuPressure();log("allocation drain end "+n);
  }
  if(serial)log("serial native async pipeline compilation enabled");
- let windowAt=paced?performance.now():0,windowCount=0,paceTail=Promise.resolve(),paceCount=0;
+ let windowAt=paced?performance.now():0,windowCount=0,compiledAtLastPace=0,paceTail=Promise.resolve(),paceCount=0;
  function pace(){
   if(!paced)return Promise.resolve();
   const job=paceTail.then(async()=>{
    const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
-   if(windowCount>=6){
+   const compiledBurst=compiled-compiledAtLastPace;
+   if(windowCount>=6||compiledBurst>=4){
     const n=++paceCount,start=performance.now();
-    if(n<=3||n%10===0)log("pace begin "+n+" compiled="+compiled);
-    // Wait only for work already submitted, then yield. Never discard commands or lower device limits.
+    compiledAtLastPace=compiled;
+    if(n<=10||n%5===0)log("pace begin "+n+" compiled="+compiled+" burst="+compiledBurst);
+    // Wait only for work already submitted, then yield a real macrotask breather so iOS
+    // WebKit GPUProcess & MTLCompilerService drain autoreleasepool / transient LLVM compiler RAM.
     let timer;
-    try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise(r=>timer=setTimeout(r,250))]);}finally{clearTimeout(timer);}
-    await new Promise(r=>setTimeout(r,Math.max(8,50-(performance.now()-windowAt))));
+    try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise(r=>timer=setTimeout(r,300))]);}finally{clearTimeout(timer);}
+    const breather=compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
+    await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
-    if(n<=3||n%10===0)log("pace end "+n+" ms="+Math.round(performance.now()-start));
+    if(n<=10||n%5===0)log("pace end "+n+" ms="+Math.round(performance.now()-start));
    }
    windowCount++;
   });
@@ -180,7 +184,7 @@ function pcInstallSwizzle(device){
      desc.depthStencil && desc.fragment?.targets?.length===0){
    deferred++;
    if(trace)log("depth deferred "+signature(desc));
-   return Promise.resolve(remember({},desc,true));
+   return paced?pace().then(()=>remember({},desc,true)):Promise.resolve(remember({},desc,true));
   }
   const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
    return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc));};

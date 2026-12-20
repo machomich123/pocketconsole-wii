@@ -756,6 +756,47 @@ async ({ shimCode, simCfg }) => {
     proxy.destroy(); lut.destroy();
   }
 
+  // T9: Real-iPhone 58s shader-storm pacing gate (catches V72/V73/V74/V75 crash at compile 280..450
+  //     where 50ms window reset disabled pacedgpu whenever Metal compiles took >10ms each!)
+  {
+    const paceLogsBefore = logs.filter(s => s.includes("software swizzle pace end")).length;
+    const rt9 = device.createTexture({ size: [8, 8, 1], format: "rgba8unorm", usage: 23 });
+    const sampTex = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 7 });
+    const bgl9 = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      ]
+    });
+    const pl9 = device.createPipelineLayout({ bindGroupLayouts: [bgl9] });
+    const bg9 = device.createBindGroup({
+      layout: bgl9,
+      entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: sampTex.createView({ swizzle: "bgra" }) }]
+    });
+    for (let i = 0; i < 20; i++) {
+      const fs9 = device.createShaderModule({
+        code: `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_2d<f32>;
+               @fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec2f(0.5,0.5))+vec4f(${(i*0.01).toFixed(2)},0,0,0);}`
+      });
+      const p9 = await device.createRenderPipelineAsync({
+        layout: pl9, vertex: { module: fullVs, entryPoint: "vs" },
+        fragment: { module: fs9, entryPoint: "main", targets: [{ format: "rgba8unorm" }] }
+      });
+      const e9 = device.createCommandEncoder();
+      const rp9 = e9.beginRenderPass({ colorAttachments: [{ view: rt9.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp9.setPipeline(p9); rp9.setBindGroup(0, bg9); rp9.draw(3); rp9.end();
+      device.queue.submit([e9.finish()]);
+      // Simulate real iPhone A-series Metal compile latency (~15ms/pipeline -> 4*15ms=60ms > 50ms old window!)
+      const t0 = performance.now();
+      while (performance.now() - t0 < 15) {}
+    }
+    const paceDrains = logs.filter(s => s.includes("software swizzle pace end")).length - paceLogsBefore;
+    const ok = paceDrains >= 4;
+    results.tests.T9_ios_shader_storm_pacing = { ok, paceDrains };
+    if (!ok) results.failures.push(`T9_SHADER_STORM_UNPACED: only ${paceDrains} pace drains during 20 slow Metal compiles (want >=4; 50ms window reset left V72-V75 GPUProcess unpaced at compile 280..450!)`);
+    rt9.destroy(); sampTex.destroy();
+  }
+
   // =========================================================================
   // STAGE 2: REAL-WEBGPU CALIBRATED IPHONE RACE-LOAD STRESS (CALIBRATED TO REAL V70 PCLOG!)
   // =========================================================================
@@ -1012,7 +1053,7 @@ def materialize_git_rev(repo_dir, rev, tmp_dir):
 def print_report(res):
     m = res["metrics"]
     s = res["static"]
-    print(f"\n================ iOS SIMULATOR v6 [{res['label']}] => {res['status']} ================")
+    print(f"\n================ iOS SIMULATOR v7 [{res['label']}] => {res['status']} ================")
     print(
         f"  WASM={s['selected_wasm']} ({m['actualWasmMiB']} MiB) | bufCache={m['bufferCacheMiB']} MiB | "
         f"quarterBug={s['quarter_screen_bug']} | pool={m['workerPool']} | telemetry={s['has_gpu_telemetry']}"
@@ -1056,9 +1097,9 @@ def main():
             ("V68 (user crash log 1)", "c542156", args.url_query),
             ("V69 (user crash log 2: quarter-screen + computeCommandEncoder + 221M tex)", "58359fb", args.url_query),
             ("V70 (user crash log 3: 174M tex + 384 idle pool + viewless OOM)", "6ac1c4b", v70_query),
-            ("V71 (entered race 45 FPS, yellow-green + black speckles 3D LUT bug)", "1a50086", args.url_query),
-            ("V74 (32px BC floor + 4x atlas, still missing 3D LUT copy fix)", "48ef3a5", args.url_query),
-            ("HEAD (V75 candidate)", None, args.url_query),
+            ("V71 (entered race 45 FPS, 3D LUT bug + unpaced shader storm)", "1a50086", args.url_query),
+            ("V75 (3D LUT fixed, 96.6M tex, died at compile 340 unpaced shader storm)", "c1f592d", args.url_query),
+            ("HEAD (V76 candidate)", None, args.url_query),
         ]
         all_results = []
         for label, rev, q in revs:
