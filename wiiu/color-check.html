@@ -1,96 +1,333 @@
 <!doctype html>
 <html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Apple Metal 3D rg11b10ufloat LUT Diagnostic v5</title></head>
-<body style="background:#111;color:#0f0;font:12px/1.4 monospace;padding:12px;white-space:pre-wrap">
-<div id="out">Running v5 (3D rg11b10ufloat vs rgba16float LUT tests on Apple Metal)...</div>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketConsole iOS Metal Texture/Color Diagnostic v6</title>
+<style>
+  body { background:#0b1018; color:#e5e7eb; font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; padding:14px; margin:0; }
+  .bar { display:flex; gap:10px; align-items:center; margin-bottom:12px; position:sticky; top:0; background:#0b1018; padding:6px 0; }
+  button { background:#22c55e; color:#052e16; border:0; border-radius:8px; padding:10px 16px; font:700 14px system-ui,sans-serif; cursor:pointer; }
+  #summary { font:700 14px system-ui,sans-serif; }
+  pre { white-space:pre-wrap; word-break:break-word; background:#111827; padding:12px; border-radius:10px; border:1px solid #1f2937; }
+  .pass { color:#4ade80; } .fail { color:#f87171; font-weight:700; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="copyBtn" type="button">Copy results</button>
+  <span id="summary">Running 18 Metal WebGPU tests…</span>
+</div>
+<pre id="out">Starting v6 diagnostic…</pre>
+<script src="./pc-soft-swizzle.js?v=71"></script>
 <script>
 (async () => {
   const out = document.getElementById("out");
+  const summary = document.getElementById("summary");
   const lines = [];
+  let passed = 0, failed = 0;
   const log = s => { lines.push(s); out.textContent = lines.join("\n"); };
-  try {
-    if (!navigator.gpu) { log("NO navigator.gpu"); return; }
-    const adapter = await navigator.gpu.requestAdapter();
-    if (!adapter) { log("NO adapter"); return; }
-    const req = ["rg11b10ufloat-renderable"].filter(f => adapter.features.has(f));
-    const device = await adapter.requestDevice({ requiredFeatures: req });
-    log("v5 Features: " + req.join(", "));
-    const vs = device.createShaderModule({ code: `@vertex fn main(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);}` });
-    const samp = device.createSampler({ magFilter: "linear", minFilter: "linear" });
 
-    async function sample3D(tex, viewless = false) {
-      const dst = device.createTexture({ size: [4, 4], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-      const fs = device.createShaderModule({ code: `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec3f(0.9,0.9,0.9));}` });
-      const pipe = device.createRenderPipeline({
-        layout: "auto", vertex: { module: vs, entryPoint: "main" },
-        fragment: { module: fs, entryPoint: "main", targets: [{ format: "rgba8unorm" }] }
-      });
-      const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: samp }, { binding: 1, resource: viewless ? tex : tex.createView({ dimension: "3d" }) }] });
-      const enc = device.createCommandEncoder();
-      const rp = enc.beginRenderPass({ colorAttachments: [{ view: dst.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
-      rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(3); rp.end();
+  document.getElementById("copyBtn").onclick = async () => {
+    const txt = lines.join("\n");
+    try { await navigator.clipboard.writeText(txt); document.getElementById("copyBtn").textContent = "Copied!"; }
+    catch { const r = document.createRange(); r.selectNodeContents(out); getSelection().removeAllRanges(); getSelection().addRange(r); }
+  };
+
+  try {
+    log("COLORCHECK v6 | UA: " + navigator.userAgent);
+    if (!navigator.gpu) { log("FAIL: no navigator.gpu"); summary.textContent = "No WebGPU"; return; }
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) { log("FAIL: no adapter"); summary.textContent = "No adapter"; return; }
+    const feats = [...adapter.features].sort();
+    log("Features (" + feats.length + "): " + feats.join(", "));
+    const req = ["rg11b10ufloat-renderable", "texture-compression-bc", "float32-filterable", "depth32float-stencil8", "texture-formats-tier1"].filter(f => adapter.features.has(f));
+    const device = await adapter.requestDevice({ requiredFeatures: req });
+    const errors = [];
+    device.addEventListener("uncapturederror", e => errors.push(e.error?.message || String(e)));
+    log("Requested: " + req.join(", "));
+
+    const vs = device.createShaderModule({ code: `@vertex fn main(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);}` });
+    const sampLin = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+    const sampNear = device.createSampler({ magFilter: "nearest", minFilter: "nearest" });
+
+    async function readRT(tex) {
       const buf = device.createBuffer({ size: 256 * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      enc.copyTextureToBuffer({ texture: dst }, { buffer: buf, bytesPerRow: 256 }, [4, 4]);
+      const enc = device.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: 256 }, [1, 1, 1]);
       device.queue.submit([enc.finish()]);
       await buf.mapAsync(GPUMapMode.READ);
       const px = Array.from(new Uint8Array(buf.getMappedRange()).slice(0, 4));
-      buf.unmap(); buf.destroy(); dst.destroy();
+      buf.unmap(); buf.destroy();
+      return px;
+    }
+
+    async function runFS(fsCode, entries) {
+      const dst = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+      const fs = device.createShaderModule({ code: fsCode });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fs, entryPoint: "main", targets: [{ format: "rgba8unorm" }] } });
+      const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: dst.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      const px = await readRT(dst);
+      dst.destroy();
       return px;
     }
 
     function check(name, px, exp, tol = 8) {
       const ok = px.every((v, i) => Math.abs(v - exp[i]) <= tol);
+      if (ok) passed++; else failed++;
       log((ok ? "PASS " : "FAIL ") + name + " got=" + JSON.stringify(px) + " exp=" + JSON.stringify(exp));
     }
 
-    // 1. 3D rg11b10ufloat rendered slice-by-slice (depthSlice=0..3), slice 3 = (0.8, 0.8, 0.9)
-    {
-      const t = device.createTexture({ size: [4, 4, 4], dimension: "3d", format: "rg11b10ufloat", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const enc = device.createCommandEncoder();
-      for (let z = 0; z < 4; z++) {
-        const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "3d" }), depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0.8, 0.8, z === 3 ? 0.9 : 0.0, 1.0] }] });
-        rp.end();
-      }
-      device.queue.submit([enc.finish()]);
-      check("1.3d-rg11-renderSlice-view", await sample3D(t, false), [204, 204, 227, 255]);
-      try {
-        check("2.3d-rg11-renderSlice-viewless", await sample3D(t, true), [204, 204, 227, 255]);
-      } catch (e) { log("ERR 2.3d-rg11-viewless: " + e.message); }
-      t.destroy();
-    }
+    const fs2d = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_2d<f32>;@fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec2f(0.5,0.5));}`;
+    const fs3d = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec3f(0.95,0.95,0.95));}`;
+    const fsArr = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_2d_array<f32>;@fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec2f(0.5,0.5),1i);}`;
+    const fsCube = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_cube<f32>;@fragment fn main()->@location(0) vec4f{return textureSample(t,s,vec3f(0.0,0.0,1.0));}`;
 
-    // 3. 3D rg11b10ufloat rendered via fragment shader into depthSlice=0..3
-    {
-      const t = device.createTexture({ size: [4, 4, 4], dimension: "3d", format: "rg11b10ufloat", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const fs = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.8,0.8,0.9,1.0);}` });
-      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fs, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+    // 1. MK8 exact 16x16x16 3D rg11b10ufloat LUT via depthSlice=0..15 with loadOp="load" + fragment draw!
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+      const v = t.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
+      const fsBlue = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.2,0.5,0.9,1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsBlue, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
       const enc = device.createCommandEncoder();
-      for (let z = 0; z < 4; z++) {
-        const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "3d" }), depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
+      for (let z = 0; z < 16; z++) {
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: v, depthSlice: z, loadOp: "load", storeOp: "store" }] });
         rp.setPipeline(pipe); rp.draw(3); rp.end();
       }
       device.queue.submit([enc.finish()]);
-      check("3.3d-rg11-drawSlice", await sample3D(t, false), [204, 204, 227, 255]);
+      check("01.3d-rg11-16x16x16-loadOpLoad-draw", await runFS(fs3d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [51, 128, 227, 255]);
       t.destroy();
     }
 
-    // 4. 3D rgba16float control (rendered via fragment shader into depthSlice=0..3)
-    {
-      const t = device.createTexture({ size: [4, 4, 4], dimension: "3d", format: "rgba16float", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      const fs = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.8,0.8,0.9,1.0);}` });
-      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fs, entryPoint: "main", targets: [{ format: "rgba16float" }] } });
+    // 2. MK8 exact 16x16x16 3D rg11b10ufloat LUT: slice z varies blue (z=0->B=0, z=15->B=1.0), checks if depthSlice writes to slice 0 only!
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+      const v = t.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
       const enc = device.createCommandEncoder();
-      for (let z = 0; z < 4; z++) {
-        const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "3d" }), depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
+      for (let z = 0; z < 16; z++) {
+        const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.8,0.8,${(z/15).toFixed(4)},1.0);}` });
+        const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: v, depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
         rp.setPipeline(pipe); rp.draw(3); rp.end();
       }
       device.queue.submit([enc.finish()]);
-      check("4.3d-rgba16f-drawSlice", await sample3D(t, false), [204, 204, 230, 255]);
+      check("02.3d-rg11-depthSlice-gradient-z15", await runFS(fs3d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [204, 204, 255, 255]);
       t.destroy();
     }
 
+    // 3. Control: 16x16x16 3D rgba16float LUT with gradient z=0..15
+    {
+      const t = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rgba16float", usage: 23 });
+      const v = t.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1 });
+      const enc = device.createCommandEncoder();
+      for (let z = 0; z < 16; z++) {
+        const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.8,0.8,${(z/15).toFixed(4)},1.0);}` });
+        const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rgba16float" }] } });
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: v, depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+        rp.setPipeline(pipe); rp.draw(3); rp.end();
+      }
+      device.queue.submit([enc.finish()]);
+      check("03.3d-rgba16f-depthSlice-gradient-z15", await runFS(fs3d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [204, 204, 255, 255]);
+      t.destroy();
+    }
+
+    // 4. 3D rg11b10ufloat uploaded via copyBufferToTexture (exact Cemu R11G11B10_FLOAT little-endian packing!)
+    {
+      const t = device.createTexture({ size: [4, 4, 4], dimension: "3d", format: "rg11b10ufloat", usage: 7 });
+      // Pack (R=0.8, G=0.8, B=0.9) into R11G11B10_FLOAT: 0.8~0x399(11b), 0.9~0x1D3(10b) -> 1.0 is exact: 0x3C0(11b), 0x1E0(10b)
+      const pack1 = (0x3C0) | (0x3C0 << 11) | (0x1E0 << 22); // exact (1.0, 1.0, 1.0)
+      const packB = (0x000) | (0x000 << 11) | (0x1E0 << 22); // exact (0.0, 0.0, 1.0)
+      const bufData = new Uint8Array(256 * 4 * 4);
+      const dv = new DataView(bufData.buffer);
+      for (let z = 0; z < 4; z++) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+        dv.setUint32((z * 4 + y) * 256 + x * 4, z === 3 ? packB : pack1, true);
+      }
+      const b = device.createBuffer({ size: bufData.byteLength, usage: 12 });
+      device.queue.writeBuffer(b, 0, bufData);
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToTexture({ buffer: b, bytesPerRow: 256, rowsPerImage: 4 }, { texture: t }, [4, 4, 4]);
+      device.queue.submit([enc.finish()]);
+      check("04.3d-rg11-copyBufToTex-pureBlue-z3", await runFS(fs3d, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [0, 0, 255, 255]);
+      t.destroy(); b.destroy();
+    }
+
+    // 5. MK8 2D-array rg11b10ufloat (1280x720x2) render to layer 1 + sample
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [64, 64, 2], dimension: "2d", format: "rg11b10ufloat", usage: 23 });
+      const fsBlue = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.2,0.5,0.9,1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsBlue, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "2d", baseArrayLayer: 1, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      check("05.2dArray-rg11-layer1-draw", await runFS(fsArr, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "2d-array" }) }]), [51, 128, 227, 255]);
+      t.destroy();
+    }
+
+    // 6. MK8 cubemap rg11b10ufloat (32x32x6) render face 4 (+Z) + sample texture_cube
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [32, 32, 6], dimension: "2d", format: "rg11b10ufloat", usage: 23 });
+      const fsBlue = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.1,0.3,0.95,1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsBlue, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "2d", baseArrayLayer: 4, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      check("06.cube-rg11-face4-draw", await runFS(fsCube, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "cube" }) }]), [26, 76, 240, 255]);
+      t.destroy();
+    }
+
+    // 7. MK8 rgb10a2unorm RT + alpha blend + sample
+    {
+      const t = device.createTexture({ size: [64, 64, 1], format: "rgb10a2unorm", usage: 23 });
+      const fsBlue = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.2,0.5,0.9,1.0);}` });
+      const pipe = device.createRenderPipeline({
+        layout: "auto", vertex: { module: vs, entryPoint: "main" },
+        fragment: { module: fsBlue, entryPoint: "main", targets: [{ format: "rgb10a2unorm", blend: { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "zero" } } }] }
+      });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      check("07.rgb10a2unorm-rt-blend", await runFS(fs2d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView() }]), [51, 128, 230, 255]);
+      t.destroy();
+    }
+
+    // 8. MK8 MRT: [rgb10a2unorm, rg11b10ufloat, rgba8unorm] + depth32float in ONE pass
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t0 = device.createTexture({ size: [32, 32, 1], format: "rgb10a2unorm", usage: 23 });
+      const t1 = device.createTexture({ size: [32, 32, 1], format: "rg11b10ufloat", usage: 23 });
+      const t2 = device.createTexture({ size: [32, 32, 1], format: "rgba8unorm", usage: 23 });
+      const td = device.createTexture({ size: [32, 32, 1], format: "depth32float", usage: 23 });
+      const fsMrt = device.createShaderModule({ code: `struct O{@location(0) a:vec4f,@location(1) b:vec4f,@location(2) c:vec4f}@fragment fn main()->O{return O(vec4f(0.2,0.4,0.9,1.0),vec4f(0.1,0.6,0.95,1.0),vec4f(0.3,0.5,0.85,1.0));}` });
+      const pipe = device.createRenderPipeline({
+        layout: "auto", vertex: { module: vs, entryPoint: "main" },
+        fragment: { module: fsMrt, entryPoint: "main", targets: [{ format: "rgb10a2unorm" }, { format: "rg11b10ufloat" }, { format: "rgba8unorm" }] },
+        depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "always" }
+      });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({
+        colorAttachments: [
+          { view: t0.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] },
+          { view: t1.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] },
+          { view: t2.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] },
+        ],
+        depthStencilAttachment: { view: td.createView(), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1.0 }
+      });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      check("08a.mrt-rgb10a2", await runFS(fs2d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t0.createView() }]), [51, 102, 230, 255]);
+      check("08b.mrt-rg11", await runFS(fs2d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t1.createView() }]), [26, 153, 240, 255]);
+      check("08c.mrt-rgba8", await runFS(fs2d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t2.createView() }]), [76, 128, 217, 255]);
+      t0.destroy(); t1.destroy(); t2.destroy(); td.destroy();
+    }
+
+    // 9. BC1-unorm & BC1-srgb pure blue (RGB565 0x001F -> [0,0,255]) & pure white (0xFFFF)
+    if (req.includes("texture-compression-bc")) {
+      for (const fmt of ["bc1-rgba-unorm", "bc1-rgba-unorm-srgb"]) {
+        const t = device.createTexture({ size: [4, 4, 1], format: fmt, usage: 7 });
+        // RGB565 blue = 0x001F (little endian: 0x1F, 0x00)
+        device.queue.writeTexture({ texture: t }, new Uint8Array([0x1F, 0x00, 0x1F, 0x00, 0, 0, 0, 0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+        check("09." + fmt + "-blue", await runFS(fs2d, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [0, 0, 255, 255]);
+        t.destroy();
+      }
+      // 10. BC3 blue + alpha=128
+      {
+        const t = device.createTexture({ size: [4, 4, 1], format: "bc3-rgba-unorm", usage: 7 });
+        device.queue.writeTexture({ texture: t }, new Uint8Array([128, 128, 0,0,0,0,0,0, 0x1F, 0x00, 0x1F, 0x00, 0,0,0,0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+        check("10.bc3-blue-a128", await runFS(fs2d, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [0, 0, 255, 128]);
+        t.destroy();
+      }
+      // 11. BC5-rg-snorm normal map (R=+1.0, G=-0.5, and flat R=0, G=0 — asphalt road speckles test!)
+      {
+        const t = device.createTexture({ size: [4, 4, 1], format: "bc5-rg-snorm", usage: 7 });
+        // Signed 8-bit endpoints: R=0,0 -> 0.0; G=0,0 -> 0.0 -> remapped *0.5+0.5 = [128, 128, 255, 255]
+        device.queue.writeTexture({ texture: t }, new Uint8Array([0, 0, 0,0,0,0,0,0, 0, 0, 0,0,0,0,0,0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+        const fsNorm = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_2d<f32>;@fragment fn main()->@location(0) vec4f{let n=textureSample(t,s,vec2f(0.5,0.5)).xy;let z=sqrt(max(0.0,1.0-dot(n,n)));return vec4f(n.x*0.5+0.5,n.y*0.5+0.5,z,1.0);}`;
+        check("11a.bc5-snorm-flatNormal", await runFS(fsNorm, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [128, 128, 255, 255]);
+        // Now R=+127 (+1.0), G=-64 (-0.5)
+        device.queue.writeTexture({ texture: t }, new Uint8Array([127, 127, 0,0,0,0,0,0, 192, 192, 0,0,0,0,0,0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+        const fsRaw = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_2d<f32>;@fragment fn main()->@location(0) vec4f{let n=textureSample(t,s,vec2f(0.5,0.5)).xy;return vec4f(n.x*0.5+0.5,n.y*0.5+0.5,0.5,1.0);}`;
+        check("11b.bc5-snorm-posNeg", await runFS(fsRaw, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [255, 64, 128, 255]);
+        t.destroy();
+      }
+      // 12. BC5-rg-unorm (normal map with 0.5, 0.5)
+      {
+        const t = device.createTexture({ size: [4, 4, 1], format: "bc5-rg-unorm", usage: 7 });
+        device.queue.writeTexture({ texture: t }, new Uint8Array([128, 128, 0,0,0,0,0,0, 128, 128, 0,0,0,0,0,0]), { bytesPerRow: 16, rowsPerImage: 1 }, [4, 4, 1]);
+        check("12.bc5-unorm-mid", await runFS(fs2d, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [128, 128, 0, 255]);
+        t.destroy();
+      }
+      // 13. BC4-r-unorm with pcRewriteSwizzle "rrr1"
+      {
+        const t = device.createTexture({ size: [4, 4, 1], format: "bc4-r-unorm", usage: 7 });
+        device.queue.writeTexture({ texture: t }, new Uint8Array([200, 200, 0,0,0,0,0,0]), { bytesPerRow: 8, rowsPerImage: 1 }, [4, 4, 1]);
+        const swCode = pcRewriteSwizzle(fs2d, new Map([["0:1", "rrr1"]]));
+        check("13.bc4-softswizzle-rrr1", await runFS(swCode, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [200, 200, 200, 255]);
+        t.destroy();
+      }
+    }
+
+    // 14. rg11b10ufloat negative shader output clamp + blend (asphalt dark/NaN check!)
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [16, 16, 1], format: "rg11b10ufloat", usage: 23 });
+      const fsNeg = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(-0.5, 0.5, 0.9, 1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsNeg, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      const enc = device.createCommandEncoder();
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      device.queue.submit([enc.finish()]);
+      check("14.rg11-negClamp-blue", await runFS(fs2d, [{ binding: 0, resource: sampNear }, { binding: 1, resource: t.createView() }]), [0, 128, 227, 255]);
+      t.destroy();
+    }
+
+    // 15. 3D rg11b10ufloat LUT sampled with textureSampleLevel(..., 0.0) (exact MK8 tone-map shader call!)
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+      const v = t.createView({ dimension: "3d" });
+      const fsW = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.9, 0.9, 0.9, 1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsW, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      const enc = device.createCommandEncoder();
+      for (let z = 0; z < 16; z++) {
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: v, depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+        rp.setPipeline(pipe); rp.draw(3); rp.end();
+      }
+      device.queue.submit([enc.finish()]);
+      const fsLvl = `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSampleLevel(t,s,vec3f(0.5,0.5,0.9),0.0);}`;
+      check("15.3d-rg11-sampleLevel0-white", await runFS(fsLvl, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [227, 227, 227, 255]);
+      t.destroy();
+    }
+
+    // 16. 3D rg11b10ufloat rendered via separate CommandEncoders per slice (exact Cemu EndPass/Submit pattern!)
+    if (req.includes("rg11b10ufloat-renderable")) {
+      const t = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+      const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(0.8, 0.8, 0.9, 1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: vs, entryPoint: "main" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      for (let z = 0; z < 16; z++) {
+        const enc = device.createCommandEncoder();
+        const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.createView({ dimension: "3d", baseMipLevel: 0, mipLevelCount: 1 }), depthSlice: z, loadOp: "load", storeOp: "store" }] });
+        rp.setPipeline(pipe); rp.draw(3); rp.end();
+        device.queue.submit([enc.finish()]);
+      }
+      await device.queue.onSubmittedWorkDone();
+      check("16.3d-rg11-separateSubmits-loadOpLoad", await runFS(fs3d, [{ binding: 0, resource: sampLin }, { binding: 1, resource: t.createView({ dimension: "3d" }) }]), [204, 204, 227, 255]);
+      t.destroy();
+    }
+
+    await device.queue.onSubmittedWorkDone();
+    log("Uncaptured errors: " + (errors.length ? errors.join(" | ") : "none"));
+    log("DONE: " + passed + " PASS, " + failed + " FAIL");
+    summary.textContent = failed === 0 ? ("ALL " + passed + " PASSED") : (failed + " FAILED / " + passed + " PASSED");
+    summary.className = failed === 0 ? "pass" : "fail";
+    device.destroy();
   } catch (e) {
-    log("ERROR: " + (e && e.message ? e.message : String(e)));
+    log("EXCEPTION: " + (e?.stack || e?.message || String(e)));
+    summary.textContent = "ERROR";
+    summary.className = "fail";
   }
 })();
 </script>
