@@ -110,7 +110,7 @@ def main():
                 race_entered = True
                 in_race_fps.append(fps)
 
-            print(f'T+{t:3d}s fps={fps} frames={st.get("frames") if st else None} draws={last_draws} pipes={pipes} heap={heap_mb:.1f}MB tex={tex_mb:.1f}MB estIOS={est_ios:.0f}/2048MiB race={race_entered} fault={bool(fault)}', flush=True)
+            print(f'T+{t:3d}s fps={fps} frames={st.get("frames") if st else None} draws={last_draws} pipes={pipes} heap={heap_mb:.1f}MB tex={tex_mb:.1f}MB saved={mip_saved_mb:.1f}MB physTex={phys_tex_mb:.1f}MB estIOS={est_ios:.0f}/2048MiB race={race_entered} fault={bool(fault)}', flush=True)
 
             if fault and not any('FIRST_FAULT' in f for f in failures):
                 failures.append(f'FIRST_FAULT: {fault.get("data")}')

@@ -37,7 +37,7 @@ function freezeSample(){
 }
 setInterval(freezeSample,1000);
 
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:"64",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;run={schema:1,build:"65",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -53,7 +53,7 @@ window.pcRunEvent=(type,data,force=false)=>{
 window.pcRunConfig=config=>{if(run){run.actualConfig=config;event("config",config,true)}};
 window.pcRunGpu=(kind,gpu)=>{
  if(!run)return;
- if(kind==="transfer"||kind==="drawProbe"){checkpoint(kind,gpu);return;}
+ if(kind==="transfer"||kind==="drawProbe"||kind==="mipDrop"||kind==="texPool"){checkpoint(kind,gpu);return;}
  if(kind==="largeResource"){
   const entries=run.emergency?.largeResources?.data?.slice(-11)||[];
   entries.push({...gpu,ms:Math.round(performance.now()-base)});

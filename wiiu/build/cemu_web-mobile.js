@@ -759,7 +759,7 @@ function pcInstallMipDrop(device, report = null) {
     const dim = d?.dimension ?? "2d";
     const samples = d?.sampleCount ?? 1;
     const isBC = /^bc[1-7]/.test(fmt);
-    if ((isBC || (/^rgba8/.test(fmt) && Math.max(d.size?.width??d.size?.[0]??0, d.size?.height??d.size?.[1]??0) >= 256)) && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
+    if (((isBC && mips >= 2 && (usage & 16) === 0) || (/^(?:rgba8|bgra8|rgba16|rg11|rgb10)/.test(fmt) && mips >= 4 && Math.max(d.size?.width??d.size?.[0]??0, d.size?.height??d.size?.[1]??0) >= 256)) && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
       const h = sz.height ?? sz[1] ?? 0;
