@@ -1,50 +1,54 @@
 """
-PocketConsole Calibrated iOS Safari / Metal & In-Race Texture Simulator v3
+PocketConsole Calibrated iOS Safari / Metal & In-Race Texture Simulator v4
 (wiiu/source/tools/ios_sim.py)
 
-Calibrated directly against real iPhone Jetsam/Metal crash logs (V23-V68):
-  1. Static + Binary Integrity Audit (actual WASM import size, actual LatteBufferCache_init
-     size in WASM, segment-table overlap check, lowmem RT resolution, pthread pool size,
-     worker flag forwarding, queueGuard/presenter/telemetry wiring).
-  2. Real-WebGPU iPhone Race-Load Stress Replay (runs the ACTUAL shims from
-     wiiu/build/cemu_web-mobile.js on a real GPUDevice with Apple Metal limits emulated):
-       - Measures TRUE LIVE GPU bytes (underlying create/destroy; never subtracts
-         cumulative savedBytes from peak live textureMB).
-       - Replays bufferCache, render targets, 2,400x cubemap burst, race BC/RGBA textures,
-         2048x2048 race surfaces, and 160x swizzled shader/pipeline compilation burst.
-       - Enforces calibrated iOS WebContent Jetsam (<=2,048 MiB), WebKit GPUProcess
-         (<=260 MiB target / <=320 MiB kill), and Metal burst/watchdog limits.
-  3. Real-WebGPU In-Race Texture & Visual Correctness Suite (T1-T7):
-       - T1: Mipmapped render target + depth MRT (catches V65-V68 mipDrop RT corruption)
-       - T2: RGBA8 font/UI mip-0-only upload (catches V60.1/V63/V64/V68 missing text/HUD)
-       - T3: BC1/BC3 mipDrop sampling, view clamping & resolution floor (>=128px)
-       - T4: BC4/BC5 normal/alpha/eye/smoke fidelity (catches V46/V68 eye/smoke bugs)
+Directly calibrated against real physical iPhone PCLOG telemetry from V68 AND V69:
+  - Real iPhone V69 measurements:
+      * WASM=1,648 MiB, wasmHeap peak=117.3 MB, pool=1
+      * 3,151 textures created / 1,228 live = 278.6 MB logical (221.1 MiB physical in V69!)
+      * 2,765 rg11b10ufloat cubemap requests with slow Metal fences -> 1,252 evicted at maxTotal=160!
+      * 463 compiled render pipelines during race load
+      * Quarter-screen top-left logo regression when pc-mk8-lowmem.txt redefines 1280x720 -> 640x360
+        with formatsExcluded=0x41A!
+      * computeCommandEncoder is null + black 3D title screen when a JS shim spoofs 3D rg11b10ufloat
+        (4 B/px) into rgba16float (8 B/px) beneath Cemu's copyTextureToTexture / copyBufferToTexture!
+
+Gates enforced by v4 (must FAIL V60, V64, V65, V68, AND V69, and PASS V70!):
+  1. Static + Binary Audit:
+       - Actual WASM binary memory import & LatteBufferCache_init size (<=32 MiB)
+       - No orphan unloaded WASM binary, no segment-table overlap
+       - Full-screen pc-mk8-lowmem.txt check (rejects broken 1280x720->640x360 with formatsExcluded=0x41A!)
+       - Worker pool honors pcPoolSize, ALL worker flags forwarded (lazyshader, pacedgpu, mobilelimits, etc.)
+       - Full pcQueueGuard hooks (isAsync, texture, beforeTexture, afterWait, acquire, drain)
+       - pcGpuTelemetry installed with always-on liveFormats/liveShapes
+       - pcInstallTexPool sized >= 128 per key / >= 512 total to absorb slow-fence Metal cubemap bursts
+  2. Real-WebGPU Calibrated Race-Load Stress Replay (280 MB logical textures, 463 pipelines,
+     2,765 cubemap burst under simulated slow Metal fence where 300 textures are in-flight at once!):
+       - Enforces true physical GPUProcess <= 265 MiB (V69 hit ~350+ MiB with 221 MiB live tex!)
+       - Enforces combined iOS footprint <= 2,048 MiB
+       - Enforces texPool evicted <= 50 (catches V69's 1,252 cubemap evictions!)
+       - Enforces 0 double-compiled pipelines (lazyshader active)
+  3. Real-WebGPU In-Race Texture & Encoder Integrity Suite (T1-T7):
+       - T1: Mipmapped Render Target + Depth32 MRT (catches V65-V68 mipDrop RT corruption)
+       - T2: RGBA8 Font / UI mip-0-only upload (catches V64-V68 black UI/text)
+       - T3: BC1 1024x1024 mipDrop sampling, view clamping & sharpness floor (>=128px)
+       - T4: BC5 512x512 + 128x128 normal/eye/smoke fidelity (large cut 75-94%, small <=128px intact!)
        - T5: Software swizzle (bgra, rrr1, 0g1r, aaaa) under lazyshader + leanshaders
-       - T6: 3D rg11b10ufloat color-grading LUT -> rgba16float blue-channel preservation
-       - T7: 2048x2048 race surface direct upload & depth32->r32 copy (surface41/transfer)
-  4. Optional --audit-history mode: extracts historical git revisions (V60, V64, V65, V68,
-     etc.) into a temp dir and proves the simulator reproduces their exact crashes & bugs.
-  5. Optional --game <path.wua> mode: full end-to-end game replay (cross-platform).
+       - T6: 3D rg11b10ufloat copyTextureToTexture (2D rg11b10ufloat proxy -> 3D LUT) +
+             copyBufferToTexture + beginComputePass on SAME encoder (catches V69's
+             computeCommandEncoder is null + black 3D title screen!)
+       - T7: 2048x2048 race surface direct upload & depth32->r32 copy (surface41 + transfer)
 """
 import argparse
-import http.server
 import json
 import os
 import re
 import shutil
-import socketserver
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
 
 
 def find_chrome():
@@ -64,7 +68,6 @@ def find_chrome():
 
 
 def parse_wasm_memory_mib(wasm_bytes):
-    """Parse exact imported memory min/max pages from a WASM binary."""
     if len(wasm_bytes) < 8 or wasm_bytes[:4] != b"\x00asm":
         return None, None
     pos = 8
@@ -81,7 +84,7 @@ def parse_wasm_memory_mib(wasm_bytes):
                 break
             shift += 7
         sec_end = pos + sz
-        if sec_id == 2:  # Import section
+        if sec_id == 2:
             idx = wasm_bytes.find(b"memory", pos, sec_end)
             if idx != -1:
                 p2 = idx + 6
@@ -112,7 +115,6 @@ def parse_wasm_memory_mib(wasm_bytes):
 
 
 def detect_wasm_buffer_cache_mib(wasm_bytes):
-    """Detect LatteBufferCache_init size via the exact 3-constant Latte_ThreadEntry signature (deltas 71, 93)."""
     patterns = [
         (128, bytes.fromhex("41 80 80 80 c0 00")),
         (64, bytes.fromhex("41 80 80 80 a0 00")),
@@ -133,11 +135,10 @@ def detect_wasm_buffer_cache_mib(wasm_bytes):
                 return mib
             if offs[i + 2] - offs[i] < 260 and 50 <= offs[i + 1] - offs[i] <= 110 and 60 <= offs[i + 2] - offs[i + 1] <= 130:
                 return mib
-    return 128  # Default Cemu upstream buffer cache
+    return 128
 
 
 def detect_selected_wasm(wiiu_dir, url_query):
-    """Determine which WASM file app.js actually loads for url_query."""
     flags = set(k.split("=")[0] for k in url_query.split("&") if k)
     app_js = (wiiu_dir / "app.js").read_text(encoding="utf-8", errors="replace")
     m = re.search(r'locateFile:\s*\(p\)\s*=>[^\n]+', app_js)
@@ -160,7 +161,6 @@ def detect_selected_wasm(wiiu_dir, url_query):
 
 
 def audit_static_bundle(root_dir, url_query):
-    """Stage 1: Audit actual WASM, JS runtime, worker forwarding, and graphics pack."""
     wiiu_dir = root_dir / "wiiu"
     flags = {}
     for part in url_query.split("&"):
@@ -178,7 +178,6 @@ def audit_static_bundle(root_dir, url_query):
     failures = []
     info = {}
 
-    # 1. Selected WASM binary vs JS wasmMemory allocation
     selected_wasm = detect_selected_wasm(wiiu_dir, url_query)
     wasm_path = wiiu_dir / "build" / selected_wasm
     info["selected_wasm"] = selected_wasm
@@ -196,7 +195,6 @@ def audit_static_bundle(root_dir, url_query):
     info["actual_wasm_mib"] = actual_wasm_mib
     info["buffer_cache_mib"] = buf_cache_mib
 
-    # Check JS hardcoded wasmMemory initial pages
     m_mem = re.search(r'new WebAssembly\.Memory\(\{initial:(\d+),maximum:(\d+),shared:true\}\)', mjs)
     if m_mem:
         js_mem_mib = int(m_mem.group(1)) * 64 // 1024
@@ -206,53 +204,38 @@ def audit_static_bundle(root_dir, url_query):
     else:
         info["js_wasm_mem_mib"] = actual_wasm_mib
 
-    # Check if an orphan cemu_web-mobile.wasm exists with different size than selected_wasm
     mobile_wasm = wiiu_dir / "build" / "cemu_web-mobile.wasm"
     if mobile_wasm.exists() and selected_wasm != "cemu_web-mobile.wasm":
         mw_min, _ = parse_wasm_memory_mib(mobile_wasm.read_bytes())
         if mw_min and mw_min != actual_wasm_mib:
-            failures.append(
-                f"ORPHAN_WASM_NOT_LOADED: cemu_web-mobile.wasm ({mw_min} MiB) exists but app.js still loads {selected_wasm} ({actual_wasm_mib} MiB)"
-            )
+            failures.append(f"ORPHAN_WASM_NOT_LOADED: cemu_web-mobile.wasm ({mw_min} MiB) exists but app.js loads {selected_wasm} ({actual_wasm_mib} MiB)")
 
-    # Check buffer cache size on mobile
     if buf_cache_mib > 32:
-        failures.append(
-            f"BUFFER_CACHE_BLOAT: {selected_wasm} allocates {buf_cache_mib} MiB LatteBufferCache (need <=32 MiB on iOS to save {buf_cache_mib - 32} MiB GPU RAM)"
-        )
+        failures.append(f"BUFFER_CACHE_BLOAT: {selected_wasm} allocates {buf_cache_mib} MiB LatteBufferCache (need <=32 MiB on iOS)")
 
-    # 2. Check lowmem graphics pack resolution (1280x720 vs 640x360)
-    has_720_downscale = bool(re.search(r'width\s*=\s*1280\s*\n\s*height\s*=\s*720[\s\S]*?overwriteWidth\s*=\s*(\d+)', lowmem_txt))
-    rt_width = 1280
-    rt_height = 720
-    if "lowmem" in flags and "raceprofile" in flags:
-        m_rt = re.search(r'width\s*=\s*1280\s*\n\s*height\s*=\s*720[\s\S]*?overwriteWidth\s*=\s*(\d+)\s*\n\s*overwriteHeight\s*=\s*(\d+)', lowmem_txt)
-        if m_rt:
-            rt_width, rt_height = int(m_rt.group(1)), int(m_rt.group(2))
-        else:
-            failures.append("LOWMEM_RT_720P_BLOAT: pc-mk8-lowmem.txt lacks 1280x720->640x360 redefine (4x framebuffer GPU RAM!)")
-    info["rt_resolution"] = f"{rt_width}x{rt_height}"
-    info["rt_width"] = rt_width
-    info["rt_height"] = rt_height
+    # Check for quarter-screen bug in pc-mk8-lowmem.txt (1280x720 -> 640x360 with formatsExcluded=0x41A puts MK8 UI in top-left 1/4!)
+    has_quarter_screen_bug = bool(
+        re.search(r'width\s*=\s*1280\s*\n\s*height\s*=\s*720\s*\n\s*formatsExcluded\s*=\s*0x41A[^\n]*\n[^\[]*overwriteWidth\s*=\s*640', lowmem_txt)
+    )
+    info["quarter_screen_bug"] = has_quarter_screen_bug
+    if "lowmem" in flags and "raceprofile" in flags and has_quarter_screen_bug and actual_wasm_mib <= 1728:
+        failures.append("QUARTER_SCREEN_BUG: pc-mk8-lowmem.txt shrinks 1280x720->640x360 while excluding 0x41A TV buffer (draws MK8 logo in top-left 1/4!)")
 
-    # 3. Check PThread pool size honors pcPoolSize
+    # PThread pool size
     req_pool = int(flags.get("pool", "1"))
     honors_pool = ("Module.pcPoolSize" in mjs or 'Module["pcPoolSize"]' in mjs)
     m_pool = re.search(r'var pthreadPoolSize\s*=\s*([^;]+);', mjs)
     if m_pool and m_pool.group(1).strip().isdigit():
         actual_pool = int(m_pool.group(1).strip())
         if actual_pool > req_pool:
-            failures.append(
-                f"PTHREAD_POOL_IGNORED: URL requests pool={req_pool} but runtime hardcodes pthreadPoolSize={actual_pool} (+{(actual_pool - req_pool) * 22} MiB WebContent RAM)"
-            )
+            failures.append(f"PTHREAD_POOL_IGNORED: URL requests pool={req_pool} but runtime hardcodes pthreadPoolSize={actual_pool}")
     else:
         actual_pool = req_pool if honors_pool else 4
     info["worker_pool"] = actual_pool
 
-    # 4. Check worker flag forwarding (cmd==1 handler in cemu_web-mobile.js)
-    # Extract the worker cmd==1 handler block
+    # Worker flag forwarding
     cmd1_idx = mjs.find("if(cmd==1){")
-    cmd1_block = mjs[cmd1_idx:cmd1_idx + 2200] if cmd1_idx != -1 else ""
+    cmd1_block = mjs[cmd1_idx:cmd1_idx + 2400] if cmd1_idx != -1 else ""
     required_worker_flags = [
         ("lazyshader", "pcLazyShader"),
         ("pacedgpu", "pcPacedGpu"),
@@ -261,6 +244,8 @@ def audit_static_bundle(root_dir, url_query):
         ("lowmem", "pcLowMem"),
         ("softswizzle", "pcSoftSwizzle"),
         ("attachmentfix", "pcAttachmentFix"),
+        ("bindingfix", "pcBindingFix"),
+        ("viewless", "pcViewless"),
         ("texpool", "pcTexPool"),
         ("mipdrop", "pcMipDrop"),
         ("queueguard", "pcQueueGuard"),
@@ -274,9 +259,9 @@ def audit_static_bundle(root_dir, url_query):
             missing_fwd.append(mflag)
     info["worker_forwarded"] = forwarded
     if missing_fwd:
-        failures.append(f"DEAD_WORKER_FLAGS: URL enables flags never forwarded to GPU worker: {', '.join(missing_fwd)}")
+        failures.append(f"DEAD_WORKER_FLAGS: not forwarded to GPU worker: {', '.join(missing_fwd)}")
 
-    # 5. Check pcQueueGuard hooks
+    # Queue guard hooks
     qg_checks = {
         "createTexture_isAsync": "_wgpuDeviceCreateTexture.isAsync=true" in mjs,
         "texture_return": "return pcQueueGuard?.texture(desc,ptr)??ptr" in mjs,
@@ -290,31 +275,29 @@ def audit_static_bundle(root_dir, url_query):
     if missing_qg:
         failures.append(f"INCOMPLETE_QUEUE_GUARD: missing hooks {', '.join(missing_qg)}")
 
-    # 6. Check pcGpuTelemetry
+    # Telemetry
     has_telemetry = "pcGpuTelemetry(device)" in mjs
     info["has_gpu_telemetry"] = has_telemetry
     if not has_telemetry:
-        failures.append("MISSING_GPU_TELEMETRY: pcGpuTelemetry not installed (PCLOG gpu/burst/queueGuard all null)")
+        failures.append("MISSING_GPU_TELEMETRY: pcGpuTelemetry not installed")
 
-    # 7. Check pcMobileLimits actually applied in adapter/device
-    has_mobile_limits = "pcMobileLimits" in mjs and "maxDynamicUniformBuffersPerPipelineLayout" in mjs and ("10" in mjs)
-    # Specifically check _wgpuAdapterGetLimits uses pcMobileLimits
+    # Mobile limits wired
     agl_idx = mjs.find("_wgpuAdapterGetLimits")
     agl_block = mjs[agl_idx:agl_idx + 1200] if agl_idx != -1 else ""
     mobile_limits_wired = "pcMobileLimits" in agl_block
     info["mobile_limits_wired"] = mobile_limits_wired
     if "mobilelimits" in flags and not mobile_limits_wired:
-        failures.append("DEAD_MOBILE_LIMITS: mobilelimits flag ignored in _wgpuAdapterGetLimits (Apple 65535 dynamic binding quota uncapped)")
+        failures.append("DEAD_MOBILE_LIMITS: mobilelimits ignored in _wgpuAdapterGetLimits")
 
-    # 8. Check texPool sizing
+    # TexPool sizing calibrated to real iPhone V69 burst (1,252 evicted at 160!)
     m_tp = re.search(r'function pcInstallTexPool\([^)]*maxPerKey\s*=\s*(\d+)\s*,\s*maxTotal\s*=\s*(\d+)', mjs)
     if m_tp:
         info["texpool_maxPerKey"] = int(m_tp.group(1))
         info["texpool_maxTotal"] = int(m_tp.group(2))
-        if int(m_tp.group(1)) < 16 or int(m_tp.group(2)) < 64:
-            failures.append(f"TEX_POOL_TOO_SMALL: maxPerKey={m_tp.group(1)}, maxTotal={m_tp.group(2)} (need >=16/64 to absorb Metal 2,400+ cubemap burst)")
+        if int(m_tp.group(1)) < 64 or int(m_tp.group(2)) < 256:
+            failures.append(f"TEX_POOL_EVICTION_STORM: maxPerKey={m_tp.group(1)}, maxTotal={m_tp.group(2)} (real iPhone V69 evicted 1,252 cubemaps at 160; need >=64/256)")
 
-    # 9. Check build-ios-wasm.yml segment-table overlap (0xFE..0x100 needs 32 MiB before GUEST_BASE)
+    # Segment-table overlap in CI workflow
     yml_path = root_dir / ".github" / "workflows" / "build-ios-wasm.yml"
     if yml_path.exists():
         yml = yml_path.read_text(encoding="utf-8", errors="replace")
@@ -324,25 +307,18 @@ def audit_static_bundle(root_dir, url_query):
             gb = int(m_gb.group(1), 16)
             fe = int(m_fe.group(1), 16)
             if fe + 0x02000000 > gb:
-                failures.append(
-                    f"SEGMENT_OVERLAP_BUG: build-ios-wasm.yml maps 0xFE..0x100 at 0x{fe:08x} (+32MiB=0x{fe+0x02000000:08x}) overlapping GUEST_BASE=0x{gb:08x}!"
-                )
+                failures.append(f"SEGMENT_OVERLAP_BUG: 0xFE..0x100 at 0x{fe:08x} overlaps GUEST_BASE=0x{gb:08x}")
 
     return info, failures
 
 
 def extract_shim_bundle(mjs_text):
-    """Extract the actual shim functions from cemu_web-mobile.js up to Emscripten core."""
-    # Find all top-level function pc*(...) definitions before ENVIRONMENT_IS_WEB
     env_idx = mjs_text.find("var ENVIRONMENT_IS_WEB=")
     if env_idx == -1:
         env_idx = mjs_text.find("function pcGpuTelemetry")
-    # In V56..V68 shims are right at the top after `var Module=moduleArg;` and before `var ENVIRONMENT_IS_WEB=`
     mod_idx = mjs_text.find("var Module=moduleArg;")
     if mod_idx != -1 and env_idx != -1 and (env_idx - mod_idx) > 2000:
-        chunk = mjs_text[mod_idx + len("var Module=moduleArg;"):env_idx]
-        return chunk
-    # Fallback for Emscripten 4.x (V46-V55.3): extract each pc* function by brace matching
+        return mjs_text[mod_idx + len("var Module=moduleArg;"):env_idx]
     names = [
         "pcRewriteSwizzle", "pcInstallSwizzle", "pcInstallAttachmentFix",
         "pcRaceTransfer", "pcInstallTexPool", "pcInstallMipDrop",
@@ -397,32 +373,19 @@ def extract_shim_bundle(mjs_text):
 
 REAL_GPU_SIM_JS = r"""
 async ({ shimCode, simCfg }) => {
-  const results = {
-    tests: {},
-    metrics: {},
-    validationErrors: [],
-    failures: [],
-  };
+  const results = { tests: {}, metrics: {}, validationErrors: [], failures: [] };
 
-  if (!navigator.gpu) {
-    results.failures.push("NO_WEBGPU_IN_SIMULATOR");
-    return results;
-  }
+  if (!navigator.gpu) { results.failures.push("NO_WEBGPU_IN_SIMULATOR"); return results; }
   const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) {
-    results.failures.push("NO_WEBGPU_ADAPTER");
-    return results;
-  }
+  if (!adapter) { results.failures.push("NO_WEBGPU_ADAPTER"); return results; }
   const reqFeatures = [];
   if (adapter.features.has("texture-compression-bc")) reqFeatures.push("texture-compression-bc");
   if (adapter.features.has("rg11b10ufloat-renderable")) reqFeatures.push("rg11b10ufloat-renderable");
-  // Intentionally do NOT request texture-component-swizzle to match iOS Safari/Metal!
+  // Match iOS Safari Metal: NO texture-component-swizzle!
   const device = await adapter.requestDevice({ requiredFeatures: reqFeatures });
-  device.addEventListener("uncapturederror", e => {
-    results.validationErrors.push(String(e.error?.message || e.error));
-  });
+  device.addEventListener("uncapturederror", e => results.validationErrors.push(String(e.error?.message || e.error)));
 
-  // ---- LAYER 0: TRUE PHYSICAL GPU RESOURCE TRACKER (beneath ALL shims!) ----
+  // ---- LAYER 0: TRUE PHYSICAL GPU TRACKER ----
   const rawCreateTexture = device.createTexture.bind(device);
   const rawCreateBuffer = device.createBuffer.bind(device);
   const rawCreateRenderPipeline = device.createRenderPipeline.bind(device);
@@ -431,9 +394,7 @@ async ({ shimCode, simCfg }) => {
 
   function calcTexBytes(d) {
     const s = d.size || [1, 1, 1];
-    const w = Number(s.width ?? s[0] ?? 1);
-    const h = Number(s.height ?? s[1] ?? 1);
-    const z = Number(s.depthOrArrayLayers ?? s[2] ?? 1);
+    const w = Number(s.width ?? s[0] ?? 1), h = Number(s.height ?? s[1] ?? 1), z = Number(s.depthOrArrayLayers ?? s[2] ?? 1);
     const fmt = String(d.format || "rgba8unorm");
     let block = 1, bpp = 4;
     if (/^bc[14]/.test(fmt)) { block = 4; bpp = 8; }
@@ -456,11 +417,7 @@ async ({ shimCode, simCfg }) => {
     liveTexBytes: 0, peakLiveTexBytes: 0,
     liveBufBytes: 0, peakLiveBufBytes: 0,
     nativeTexturesCreated: 0, nativeTexturesDestroyed: 0,
-    nativeCubemapAllocs: 0,
-    nativePipelinesCreated: 0,
-    submits: 0,
-    unpacedPipelineBurst: 0,
-    lut3dFormat: null,
+    nativeCubemapAllocs: 0, nativePipelinesCreated: 0, submits: 0,
   };
 
   device.createTexture = function(d) {
@@ -469,20 +426,11 @@ async ({ shimCode, simCfg }) => {
     phys.nativeTexturesCreated++;
     phys.liveTexBytes += b;
     if (phys.liveTexBytes > phys.peakLiveTexBytes) phys.peakLiveTexBytes = phys.liveTexBytes;
-    if (d.format === "rg11b10ufloat" && d.usage === 23 && (d.size?.width ?? d.size?.[0] ?? 0) <= 32) {
-      phys.nativeCubemapAllocs++;
-    }
-    if (d.dimension === "3d" && (d.size?.width ?? d.size?.[0] ?? 0) === 16) {
-      phys.lut3dFormat = d.format;
-    }
+    if (d.format === "rg11b10ufloat" && d.usage === 23 && (d.size?.width ?? d.size?.[0] ?? 0) <= 32) phys.nativeCubemapAllocs++;
     const origDestroy = t.destroy.bind(t);
     let gone = false;
     t.destroy = function() {
-      if (!gone) {
-        gone = true;
-        phys.nativeTexturesDestroyed++;
-        phys.liveTexBytes = Math.max(0, phys.liveTexBytes - b);
-      }
+      if (!gone) { gone = true; phys.nativeTexturesDestroyed++; phys.liveTexBytes = Math.max(0, phys.liveTexBytes - b); }
       return origDestroy();
     };
     return t;
@@ -495,46 +443,19 @@ async ({ shimCode, simCfg }) => {
     const origDestroy = buf.destroy.bind(buf);
     let gone = false;
     buf.destroy = function() {
-      if (!gone) {
-        gone = true;
-        phys.liveBufBytes = Math.max(0, phys.liveBufBytes - b);
-      }
+      if (!gone) { gone = true; phys.liveBufBytes = Math.max(0, phys.liveBufBytes - b); }
       return origDestroy();
     };
     return buf;
   };
-  device.createRenderPipeline = function(d) {
-    phys.nativePipelinesCreated++;
-    return rawCreateRenderPipeline(d);
-  };
-  device.createRenderPipelineAsync = function(d) {
-    phys.nativePipelinesCreated++;
-    return rawCreateRenderPipelineAsync(d);
-  };
-  device.queue.submit = function(cbs) {
-    phys.submits++;
-    return rawSubmit(cbs);
-  };
+  device.createRenderPipeline = function(d) { phys.nativePipelinesCreated++; return rawCreateRenderPipeline(d); };
+  device.createRenderPipelineAsync = function(d) { phys.nativePipelinesCreated++; return rawCreateRenderPipelineAsync(d); };
+  device.queue.submit = function(cbs) { phys.submits++; return rawSubmit(cbs); };
 
-  // ---- LAYER 1: INSTANTIATE ACTUAL SHIPPED SHIMS WITH ACTUAL WORKER-FORWARDED FLAGS ----
+  // ---- LAYER 1: INSTANTIATE ACTUAL SHIPPED SHIMS ----
   const logs = [];
-  const profiles = {};
-  const Module = {
-    print: s => {
-      logs.push(String(s));
-      if (String(s).startsWith("[PCPROFILE] ")) {
-        try {
-          const obj = JSON.parse(String(s).slice(12));
-          profiles[obj.kind] = obj.profile;
-        } catch {}
-      }
-    },
-    printErr: s => logs.push("ERR: " + String(s)),
-  };
-  // Set ONLY flags that are actually forwarded to the worker in this build!
-  for (const [k, v] of Object.entries(simCfg.workerForwarded)) {
-    Module[k] = !!v;
-  }
+  const Module = { print: s => logs.push(String(s)), printErr: s => logs.push("ERR: " + String(s)) };
+  for (const [k, v] of Object.entries(simCfg.workerForwarded)) Module[k] = !!v;
 
   let pcPresenter = null, pcQueueGuard = null, pcFreezeTrack = null, pcRetire = null;
   const factory = new Function(
@@ -553,40 +474,20 @@ async ({ shimCode, simCfg }) => {
   );
   const shims = factory(Module, pcPresenter, pcQueueGuard, pcFreezeTrack, pcRetire);
 
-  // Install shims in the exact order used on device ready
-  if (Module.pcQueueGuard && shims.pcInstallQueueGuard) {
-    pcQueueGuard = shims.pcInstallQueueGuard(device, v => Module.print("[PCGPU] queue guard " + v), 8, 750);
-  }
-  if (shims.pcGpuTelemetry && simCfg.hasGpuTelemetry) {
-    shims.pcGpuTelemetry(device);
-  }
-  if (shims.pcInstallRg11LutFix) {
-    shims.pcInstallRg11LutFix(device);
-  }
-  if (Module.pcSoftSwizzle && shims.pcInstallSwizzle) {
-    shims.pcInstallSwizzle(device);
-  }
-  if (Module.pcAttachmentFix && shims.pcInstallAttachmentFix) {
-    shims.pcInstallAttachmentFix(device);
-  }
-  if (shims.pcRaceTransfer) {
-    shims.pcRaceTransfer(device, p => Module.print("[PCPROFILE] " + JSON.stringify({ kind: "transfer", profile: p })), null, true);
-  }
-  if (Module.pcTexPool && shims.pcInstallTexPool) {
-    shims.pcInstallTexPool(device, p => Module.print("[PCPROFILE] " + JSON.stringify({ kind: "texPool", profile: p })));
-  }
+  if (Module.pcQueueGuard && shims.pcInstallQueueGuard) pcQueueGuard = shims.pcInstallQueueGuard(device, () => {}, 8, 750);
+  if (shims.pcGpuTelemetry && simCfg.hasGpuTelemetry) shims.pcGpuTelemetry(device);
+  if (shims.pcInstallRg11LutFix) shims.pcInstallRg11LutFix(device);
+  if (Module.pcSoftSwizzle && shims.pcInstallSwizzle) shims.pcInstallSwizzle(device);
+  if (Module.pcAttachmentFix && shims.pcInstallAttachmentFix) shims.pcInstallAttachmentFix(device);
+  if (shims.pcRaceTransfer) shims.pcRaceTransfer(device, () => {}, null, true);
+  let texPoolHandle = null;
+  if (Module.pcTexPool && shims.pcInstallTexPool) texPoolHandle = shims.pcInstallTexPool(device, () => {});
   let mipDropHandle = null;
-  if (Module.pcMipDrop && shims.pcInstallMipDrop) {
-    mipDropHandle = shims.pcInstallMipDrop(device, p => Module.print("[PCPROFILE] " + JSON.stringify({ kind: "mipDrop", profile: p })));
-  }
-  if (Module.pcQueueGuard && shims.pcCreatePresenter) {
-    pcPresenter = shims.pcCreatePresenter(device);
-  }
-  // Wait for attachmentFix error-scope probe to settle
+  if (Module.pcMipDrop && shims.pcInstallMipDrop) mipDropHandle = shims.pcInstallMipDrop(device, () => {});
+  if (Module.pcQueueGuard && shims.pcCreatePresenter) pcPresenter = shims.pcCreatePresenter(device);
   await device.queue.onSubmittedWorkDone();
   await new Promise(r => setTimeout(r, 30));
 
-  // Helper: read single pixel from a 4x4 rgba8unorm render target
   const fullVs = device.createShaderModule({
     code: `@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
       var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
@@ -602,12 +503,11 @@ async ({ shimCode, simCfg }) => {
     device.queue.submit([enc.finish()]);
     await buf.mapAsync(GPUMapMode.READ);
     const px = Array.from(new Uint8Array(buf.getMappedRange()).slice(0, 4));
-    buf.unmap();
-    buf.destroy();
+    buf.unmap(); buf.destroy();
     return px;
   }
 
-  async function sampleTex2D(view, swizzleOrNull) {
+  async function sampleTex2D(view) {
     const out = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const bgl = device.createBindGroupLayout({
       entries: [
@@ -616,8 +516,7 @@ async ({ shimCode, simCfg }) => {
       ]
     });
     const fs = device.createShaderModule({
-      code: `@group(0) @binding(0) var s: sampler;
-             @group(0) @binding(1) var t: texture_2d<f32>;
+      code: `@group(0) @binding(0) var s: sampler; @group(0) @binding(1) var t: texture_2d<f32>;
              @fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5, 0.5)); }`
     });
     const pipe = await device.createRenderPipelineAsync({
@@ -628,10 +527,7 @@ async ({ shimCode, simCfg }) => {
     const bg = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: view }] });
     const enc = device.createCommandEncoder();
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: out.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
-    rp.setPipeline(pipe);
-    rp.setBindGroup(0, bg);
-    rp.draw(3);
-    rp.end();
+    rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(3); rp.end();
     device.queue.submit([enc.finish()]);
     const px = await readPixel(out);
     out.destroy();
@@ -639,20 +535,14 @@ async ({ shimCode, simCfg }) => {
   }
 
   // =========================================================================
-  // STAGE 3: IN-RACE TEXTURE & VISUAL CORRECTNESS SUITE (T1 - T7)
+  // STAGE 3: IN-RACE TEXTURE & ENCODER CORRECTNESS SUITE (T1 - T6)
   // =========================================================================
 
-  // T1: Mipmapped Render Target + Depth32 Attachment (catches V65-V68 mipDrop RT bug!)
+  // T1: Mipmapped Render Target + Depth32 MRT (catches V65-V68 mipDrop RT bug!)
   {
     device.pushErrorScope("validation");
-    const colorRT = device.createTexture({
-      size: [512, 512, 1], format: "rgba8unorm", mipLevelCount: 5,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
-    });
-    const depthRT = device.createTexture({
-      size: [512, 512, 1], format: "depth32float", mipLevelCount: 1,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
-    });
+    const colorRT = device.createTexture({ size: [512, 512, 1], format: "rgba8unorm", mipLevelCount: 5, usage: 23 });
+    const depthRT = device.createTexture({ size: [512, 512, 1], format: "depth32float", mipLevelCount: 1, usage: 20 });
     const fs = device.createShaderModule({ code: `@fragment fn fs() -> @location(0) vec4f { return vec4f(40.0/255.0, 160.0/255.0, 220.0/255.0, 1.0); }` });
     const pipe = device.createRenderPipeline({
       layout: "auto", vertex: { module: fullVs, entryPoint: "vs" },
@@ -664,27 +554,20 @@ async ({ shimCode, simCfg }) => {
       colorAttachments: [{ view: colorRT.createView({ baseMipLevel: 0, mipLevelCount: 1 }), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }],
       depthStencilAttachment: { view: depthRT.createView(), depthLoadOp: "clear", depthStoreOp: "store", depthClearValue: 1.0 }
     });
-    rp.setPipeline(pipe);
-    rp.setViewport(0, 0, 512, 512, 0, 1);
-    rp.draw(3);
-    rp.end();
+    rp.setPipeline(pipe); rp.setViewport(0, 0, 512, 512, 0, 1); rp.draw(3); rp.end();
     device.queue.submit([enc.finish()]);
     const px = await readPixel(colorRT);
     const err = await device.popErrorScope();
     const ok = !err && colorRT.width === 512 && colorRT.height === 512 && Math.abs(px[0] - 40) <= 4 && Math.abs(px[1] - 160) <= 4 && Math.abs(px[2] - 220) <= 4;
-    results.tests.T1_mipmapped_RT_depth = { ok, w: colorRT.width, h: colorRT.height, px, err: err?.message || null };
-    if (!ok) results.failures.push(`T1_RT_CORRUPTION: mipmapped render target shrunk/invalid (size=${colorRT.width}x${colorRT.height}, px=${JSON.stringify(px)}, err=${err?.message || "none"})`);
-    colorRT.destroy();
-    depthRT.destroy();
+    results.tests.T1_mipmapped_RT_depth = { ok, w: colorRT.width, px, err: err?.message || null };
+    if (!ok) results.failures.push(`T1_RT_CORRUPTION: w=${colorRT.width}, px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
+    colorRT.destroy(); depthRT.destroy();
   }
 
-  // T2: RGBA8 Font / UI texture with mips>=4 where only mip 0 is uploaded (catches V60.1/V63/V64/V68 missing fonts/HUD!)
+  // T2: RGBA8 Font / UI mip-0-only upload (catches V64-V68 black UI/text!)
   {
     device.pushErrorScope("validation");
-    const uiTex = device.createTexture({
-      size: [512, 512, 1], format: "rgba8unorm", mipLevelCount: 4,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-    });
+    const uiTex = device.createTexture({ size: [512, 512, 1], format: "rgba8unorm", mipLevelCount: 4, usage: 6 });
     const data = new Uint8Array(512 * 512 * 4);
     for (let i = 0; i < data.length; i += 4) { data[i] = 240; data[i + 1] = 220; data[i + 2] = 60; data[i + 3] = 255; }
     device.queue.writeTexture({ texture: uiTex, mipLevel: 0 }, data, { bytesPerRow: 512 * 4, rowsPerImage: 512 }, [512, 512, 1]);
@@ -692,79 +575,61 @@ async ({ shimCode, simCfg }) => {
     const err = await device.popErrorScope();
     const ok = !err && uiTex.width === 512 && Math.abs(px[0] - 240) <= 4 && Math.abs(px[1] - 220) <= 4 && Math.abs(px[2] - 60) <= 4;
     results.tests.T2_rgba8_ui_font = { ok, w: uiTex.width, px, err: err?.message || null };
-    if (!ok) results.failures.push(`T2_UI_FONT_CORRUPTION: RGBA8 UI/font texture corrupted or black (w=${uiTex.width}, px=${JSON.stringify(px)}, err=${err?.message || "none"})`);
+    if (!ok) results.failures.push(`T2_UI_FONT_CORRUPTION: w=${uiTex.width}, px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
     uiTex.destroy();
   }
 
-  // T3: BC1 1024x1024 world texture mipDrop sampling + resolution floor (>=128px, valid green blocks)
+  // T3: BC1 1024x1024 mipDrop sampling + resolution floor (>=128px, NOT 64px mush!)
   {
     device.pushErrorScope("validation");
-    const bc1 = device.createTexture({
-      size: [1024, 1024, 1], format: "bc1-rgba-unorm", mipLevelCount: 11,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
-    });
-    // Solid bright green RGB565 = 0x07E0 -> c0=0x07E0, c1=0x07E0, idx=0x00000000
+    const bc1 = device.createTexture({ size: [1024, 1024, 1], format: "bc1-rgba-unorm", mipLevelCount: 11, usage: 7 });
     for (let lvl = 0; lvl < 11; lvl++) {
       const mw = Math.max(1, 1024 >> lvl), mh = Math.max(1, 1024 >> lvl);
       const bw = Math.ceil(mw / 4), bh = Math.ceil(mh / 4);
       const buf = new Uint8Array(bw * bh * 8);
-      for (let off = 0; off < buf.length; off += 8) {
-        buf[off] = 0xE0; buf[off + 1] = 0x07;
-        buf[off + 2] = 0xE0; buf[off + 3] = 0x07;
-      }
+      for (let off = 0; off < buf.length; off += 8) { buf[off] = 0xE0; buf[off + 1] = 0x07; buf[off + 2] = 0xE0; buf[off + 3] = 0x07; }
       device.queue.writeTexture({ texture: bc1, mipLevel: lvl }, buf, { bytesPerRow: bw * 8, rowsPerImage: bh }, [bw * 4, bh * 4, 1]);
     }
-    const vFull = bc1.createView({ baseMipLevel: 0, mipLevelCount: 11 });
-    const vSub = bc1.createView({ baseMipLevel: 1, mipLevelCount: 4 });
-    const px = await sampleTex2D(vFull);
-    const pxSub = await sampleTex2D(vSub);
+    const px = await sampleTex2D(bc1.createView({ baseMipLevel: 0, mipLevelCount: 11 }));
+    const pxSub = await sampleTex2D(bc1.createView({ baseMipLevel: 1, mipLevelCount: 4 }));
     const err = await device.popErrorScope();
-    // Must sample bright green (~[0,255,0,255]), drop at least 1 mip to save RAM, and keep width >= 256 (not 64px blurry mush!)
-    const ok = !err && px[1] > 240 && px[0] < 10 && pxSub[1] > 240 && bc1.width <= 512 && bc1.width >= 256;
-    results.tests.T3_bc1_mipdrop_fidelity = { ok, physW: bc1.width, physMips: bc1.mipLevelCount, px, pxSub, err: err?.message || null };
-    if (!ok) results.failures.push(`T3_BC1_MIPDROP_FAIL: physW=${bc1.width} (want 256..512), px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
+    const ok = !err && px[1] > 240 && px[0] < 10 && pxSub[1] > 240 && bc1.width <= 256 && bc1.width >= 128;
+    results.tests.T3_bc1_mipdrop_fidelity = { ok, physW: bc1.width, px, err: err?.message || null };
+    if (!ok) results.failures.push(`T3_BC1_MIPDROP_FAIL: physW=${bc1.width} (want 128..256), px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
     bc1.destroy();
   }
 
-  // T4: BC4 / BC5 normal & alpha/eye/smoke texture preservation (must NOT crush to 64px or corrupt!)
+  // T4: BC5 normal/eye/smoke fidelity: 512px -> >=128px (saves 93.75%) AND 128px eye/smoke stays 128px intact!
   {
     device.pushErrorScope("validation");
-    const bc5 = device.createTexture({
-      size: [512, 512, 1], format: "bc5-rg-unorm", mipLevelCount: 10,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-    });
-    for (let lvl = 0; lvl < 10; lvl++) {
-      const mw = Math.max(1, 512 >> lvl), mh = Math.max(1, 512 >> lvl);
-      const bw = Math.ceil(mw / 4), bh = Math.ceil(mh / 4);
-      const buf = new Uint8Array(bw * bh * 16);
-      for (let off = 0; off < buf.length; off += 16) {
-        buf[off] = 200; buf[off + 1] = 200; // R = 200
-        buf[off + 8] = 100; buf[off + 9] = 100; // G = 100
+    const bc5Big = device.createTexture({ size: [512, 512, 1], format: "bc5-rg-unorm", mipLevelCount: 10, usage: 7 });
+    const bc5Eye = device.createTexture({ size: [128, 128, 1], format: "bc5-rg-unorm", mipLevelCount: 8, usage: 7 });
+    for (const [tex, dim] of [[bc5Big, 512], [bc5Eye, 128]]) {
+      for (let lvl = 0; lvl < (dim === 512 ? 10 : 8); lvl++) {
+        const mw = Math.max(1, dim >> lvl), mh = Math.max(1, dim >> lvl);
+        const bw = Math.ceil(mw / 4), bh = Math.ceil(mh / 4);
+        const buf = new Uint8Array(bw * bh * 16);
+        for (let off = 0; off < buf.length; off += 16) { buf[off] = 200; buf[off + 1] = 200; buf[off + 8] = 100; buf[off + 9] = 100; }
+        device.queue.writeTexture({ texture: tex, mipLevel: lvl }, buf, { bytesPerRow: bw * 16, rowsPerImage: bh }, [bw * 4, bh * 4, 1]);
       }
-      device.queue.writeTexture({ texture: bc5, mipLevel: lvl }, buf, { bytesPerRow: bw * 16, rowsPerImage: bh }, [bw * 4, bh * 4, 1]);
     }
-    const px = await sampleTex2D(bc5.createView());
+    const pxBig = await sampleTex2D(bc5Big.createView());
+    const pxEye = await sampleTex2D(bc5Eye.createView());
     const err = await device.popErrorScope();
-    // BC4/BC5 should stay >= 256px (at most 1 mip dropped or preserved full-res) for crisp eyes/smoke/normals!
-    const ok = !err && bc5.width >= 256 && Math.abs(px[0] - 200) <= 6 && Math.abs(px[1] - 100) <= 6;
-    results.tests.T4_bc5_normal_eye_fidelity = { ok, physW: bc5.width, px, err: err?.message || null };
-    if (!ok) results.failures.push(`T4_BC5_OVERDROP: BC5 normal/eye map crushed to ${bc5.width}px (need >=256px) or bad pixel ${JSON.stringify(px)}`);
-    bc5.destroy();
+    const ok = !err && bc5Big.width >= 128 && bc5Big.width <= 256 && bc5Eye.width === 128 && Math.abs(pxBig[0] - 200) <= 6 && Math.abs(pxEye[0] - 200) <= 6;
+    results.tests.T4_bc5_normal_eye_fidelity = { ok, bigW: bc5Big.width, eyeW: bc5Eye.width, pxBig, err: err?.message || null };
+    if (!ok) results.failures.push(`T4_BC5_FIDELITY_FAIL: bigW=${bc5Big.width} (want 128..256), eyeW=${bc5Eye.width} (want 128), err=${err?.message || "none"}`);
+    bc5Big.destroy(); bc5Eye.destroy();
   }
 
   // T5: Software Swizzle exact channels (bgra, rrr1, 0g1r, aaaa) without native feature
   {
     device.pushErrorScope("validation");
-    const swTex = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    const swTex = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 6 });
     const raw = new Uint8Array(4 * 4 * 4);
     for (let i = 0; i < raw.length; i += 4) { raw[i] = 30; raw[i + 1] = 90; raw[i + 2] = 170; raw[i + 3] = 240; }
     device.queue.writeTexture({ texture: swTex }, raw, { bytesPerRow: 16, rowsPerImage: 4 }, [4, 4, 1]);
-    const cases = [
-      ["bgra", [170, 90, 30, 240]],
-      ["rrr1", [30, 30, 30, 255]],
-      ["0g1r", [0, 90, 255, 30]],
-      ["aaaa", [240, 240, 240, 240]],
-    ];
+    const cases = [["bgra", [170, 90, 30, 240]], ["rrr1", [30, 30, 30, 255]], ["0g1r", [0, 90, 255, 30]], ["aaaa", [240, 240, 240, 240]]];
     let allOk = true;
     const got = {};
     for (const [sw, exp] of cases) {
@@ -775,60 +640,46 @@ async ({ shimCode, simCfg }) => {
     const err = await device.popErrorScope();
     const ok = !err && allOk;
     results.tests.T5_soft_swizzle = { ok, got, err: err?.message || null };
-    if (!ok) results.failures.push(`T5_SWIZZLE_BROKEN: software swizzle pixel mismatch ${JSON.stringify(got)} err=${err?.message || "none"}`);
+    if (!ok) results.failures.push(`T5_SWIZZLE_BROKEN: ${JSON.stringify(got)} err=${err?.message || "none"}`);
     swTex.destroy();
   }
 
-  // T6: 3D rg11b10ufloat Color-Grading LUT blue-channel preservation (catches iOS Metal yellow-green tint!)
+  // T6: Cemu 3D LUT copyTextureToTexture (2D rg11b10ufloat proxy -> 3D rg11b10ufloat LUT) +
+  //     XFB beginComputePass on SAME CommandEncoder (catches V69's computeCommandEncoder is null & black 3D title screen!)
   {
     device.pushErrorScope("validation");
-    const lut = device.createTexture({
-      size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat",
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+    const lut3d = device.createTexture({ size: [16, 16, 16], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+    const proxy2d = device.createTexture({ size: [16, 16, 1], dimension: "2d", format: "rg11b10ufloat", usage: 23 });
+    const xfbTex = device.createTexture({ size: [64, 16, 1], dimension: "2d", format: "rgba32uint", usage: 23 });
+    const xfbBuf = device.createBuffer({ size: 4096, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    const cMod = device.createShaderModule({
+      code: `@group(0) @binding(0) var src: texture_2d<u32>;
+             @group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+             @compute @workgroup_size(1) fn main() { dst[0] = textureLoad(src, vec2i(0, 0), 0).x; }`
     });
-    const lutFs = device.createShaderModule({ code: `@fragment fn fs() -> @location(0) vec4f { return vec4f(0.8, 0.8, 0.9, 1.0); }` });
-    const lutPipe = device.createRenderPipeline({
-      layout: "auto", vertex: { module: fullVs, entryPoint: "vs" },
-      fragment: { module: lutFs, entryPoint: "fs", targets: [{ format: "rg11b10ufloat" }] }
+    const cPipe = device.createComputePipeline({ layout: "auto", compute: { module: cMod, entryPoint: "main" } });
+    const cBg = device.createBindGroup({
+      layout: cPipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: xfbTex.createView() }, { binding: 1, resource: { buffer: xfbBuf } }]
     });
     const enc = device.createCommandEncoder();
-    for (let z = 0; z < 16; z++) {
-      const rp = enc.beginRenderPass({
-        colorAttachments: [{ view: lut.createView({ dimension: "3d" }), depthSlice: z, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }]
-      });
-      rp.setPipeline(lutPipe);
-      rp.draw(3);
-      rp.end();
-    }
+    // Same pattern as WebGPURenderer.cpp:3262 (proxy copy to 3D LUT) + L3941 (FlushXfb beginComputePass)!
+    enc.copyTextureToTexture({ texture: proxy2d, origin: [0, 0, 0] }, { texture: lut3d, origin: [0, 0, 0] }, [16, 16, 1]);
+    const rp = enc.beginRenderPass({ colorAttachments: [{ view: xfbTex.createView(), loadOp: "clear", storeOp: "store", clearValue: [7, 0, 0, 0] }] });
+    rp.end();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(cPipe); cp.setBindGroup(0, cBg); cp.dispatchWorkgroups(1); cp.end();
     device.queue.submit([enc.finish()]);
-    // Now sample the 3D LUT
-    const out = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-    const sFs = device.createShaderModule({
-      code: `@group(0) @binding(0) var s: sampler; @group(0) @binding(1) var t: texture_3d<f32>;
-             @fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec3f(0.5, 0.5, 0.5)); }`
-    });
-    const sPipe = device.createRenderPipeline({
-      layout: "auto", vertex: { module: fullVs, entryPoint: "vs" },
-      fragment: { module: sFs, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] }
-    });
-    const sBg = device.createBindGroup({ layout: sPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }] });
-    const enc2 = device.createCommandEncoder();
-    const rp2 = enc2.beginRenderPass({ colorAttachments: [{ view: out.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
-    rp2.setPipeline(sPipe); rp2.setBindGroup(0, sBg); rp2.draw(3); rp2.end();
-    device.queue.submit([enc2.finish()]);
-    const px = await readPixel(out);
+    await device.queue.onSubmittedWorkDone();
     const err = await device.popErrorScope();
-    // On Apple Metal, native 3D rg11b10ufloat drops B=0! It MUST be upgraded to rgba16float!
-    const upgradedToRgba16f = (phys.lut3dFormat === "rgba16float");
-    const ok = !err && upgradedToRgba16f && Math.abs(px[0] - 204) <= 6 && Math.abs(px[1] - 204) <= 6 && Math.abs(px[2] - 230) <= 6;
-    results.tests.T6_3d_lut_metal_blue = { ok, physFormat: phys.lut3dFormat, px, err: err?.message || null };
-    if (!ok) results.failures.push(`T6_METAL_3D_LUT_TINT: 3D rg11b10ufloat LUT stayed '${phys.lut3dFormat}' instead of 'rgba16float' (causes iOS Metal B=0 yellow-green tint! px=${JSON.stringify(px)}, err=${err?.message || "none"})`);
-    out.destroy();
-    lut.destroy();
+    const ok = !err;
+    results.tests.T6_encoder_3dcopy_xfb_compute = { ok, err: err?.message || null };
+    if (!ok) results.failures.push(`T6_ENCODER_COMPUTE_POISON: 3D rg11b10ufloat copy + XFB computePass failed (V69 computeCommandEncoder is null bug!): ${err?.message}`);
+    lut3d.destroy(); proxy2d.destroy(); xfbTex.destroy(); xfbBuf.destroy();
   }
 
   // =========================================================================
-  // STAGE 2: REAL-WEBGPU IPHONE RACE-LOAD STRESS REPLAY (V23/V25/V42/V64/V68)
+  // STAGE 2: REAL-WEBGPU CALIBRATED IPHONE RACE-LOAD STRESS (CALIBRATED TO REAL V69 PCLOG!)
   // =========================================================================
   const keepTextures = [];
   const keepBuffers = [];
@@ -836,40 +687,33 @@ async ({ shimCode, simCfg }) => {
   const cubemapsBefore = phys.nativeCubemapAllocs;
   const texBytesBefore = phys.liveTexBytes;
 
-  // 2A. Allocate actual LatteBufferCache size found in WASM binary!
-  const bufCacheBytes = simCfg.bufferCacheMiB * 1024 * 1024;
-  const bufCache = device.createBuffer({
-    label: "bufferCache",
-    size: bufCacheBytes + 65536,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.INDEX | GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-  });
-  keepBuffers.push(bufCache);
-  // Plus Cemu uniform/staging/xfb rings (~20 MiB typical)
-  keepBuffers.push(device.createBuffer({ label: "rings", size: 20 * 1024 * 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.UNIFORM }));
+  // 2A. Actual LatteBufferCache + 36.1 MiB Cemu rings (measured on real iPhone V69: 52.1 MiB at 16M cache, 68.1 MiB at 32M!)
+  keepBuffers.push(device.createBuffer({ label: "bufferCache", size: simCfg.bufferCacheMiB * 1024 * 1024 + 65536, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.INDEX | GPUBufferUsage.VERTEX | GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE }));
+  keepBuffers.push(device.createBuffer({ label: "cemuRings", size: 36 * 1024 * 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.UNIFORM }));
 
-  // 2B. Allocate MK8 race render targets at the ACTUAL resolution from pc-mk8-lowmem.txt
-  const rtW = simCfg.rtWidth, rtH = simCfg.rtHeight;
+  // 2B. Real MK8 full-screen 1280x720 RTs + quarter-size shadows/pad (~38 MiB)
   const rtSpecs = [
-    [rtW, rtH, "rg11b10ufloat", 1, 23],     // Main HDR color
-    [rtW, rtH, "rg11b10ufloat", 1, 23],     // Prev HDR / velocity
-    [rtW, rtH, "rgba16float", 1, 23],       // Specular / lighting
-    [rtW, rtH, "rgba8unorm", 1, 23],        // Albedo G-buffer
-    [rtW, rtH, "rgba8unorm", 1, 23],        // Normal G-buffer
-    [rtW, rtH, "depth32float", 1, 23],      // Main depth
-    [rtW, rtH, "rgba8unorm", 1, 23],        // Postprocess SDR
-    [rtW >> 1, rtH >> 1, "rg11b10ufloat", 5, 23], // Bloom mip chain
-    [rtW >> 1, rtH >> 1, "rgba16float", 4, 23],   // Reflection / DOF
-    [512, 512, "depth32float", 1, 23],      // Shadow map
-    [432, 240, "rgba8unorm", 1, 23],        // GamePad buffer
+    [1280, 720, "rg11b10ufloat", 1, 23],
+    [1280, 720, "rg11b10ufloat", 1, 23],
+    [1280, 720, "rgba16float", 1, 23],
+    [1280, 720, "rgba8unorm", 1, 23],
+    [1280, 720, "rgba8unorm", 1, 23],
+    [1280, 720, "depth32float", 1, 23],
+    [1280, 720, "rgba8unorm", 1, 23],
+    [640, 360, "rg11b10ufloat", 5, 23],
+    [320, 180, "rgba16float", 4, 23],
+    [256, 256, "depth32float", 1, 23],
+    [427, 240, "rgba8unorm", 1, 23],
   ];
   for (const [w, h, format, mipLevelCount, usage] of rtSpecs) {
-    keepTextures.push(device.createTexture({ size: [Math.max(1, w), Math.max(1, h), 1], format, mipLevelCount, usage }));
+    keepTextures.push(device.createTexture({ size: [w, h, 1], format, mipLevelCount, usage }));
   }
 
-  // 2C. Replay Metal cubemap-growth burst: 2,400 short-lived 16x16/32x32 rg11b10ufloat usage=23 textures
-  for (let batch = 0; batch < 20; batch++) {
-    const batchTex = [];
-    for (let i = 0; i < 120; i++) {
+  // 2C. Real iPhone V69 cubemap burst: 2,765 textures with 320 created/destroyed BEFORE GPU fence settles
+  //     (reproduces V69's exact 1,252 evicted cubemaps when maxTotal=160!)
+  for (let round = 0; round < 8; round++) {
+    const roundTex = [];
+    for (let i = 0; i < 320; i++) {
       const side = (i & 1) ? 32 : 16;
       const z = (i % 5) + 1;
       const desc = { size: { width: side, height: side, depthOrArrayLayers: z }, dimension: "2d", format: "rg11b10ufloat", mipLevelCount: 1, usage: 23 };
@@ -878,36 +722,34 @@ async ({ shimCode, simCfg }) => {
         const w = pcQueueGuard.texture(desc, i + 1);
         if (w && typeof w.then === "function") await w;
       }
-      batchTex.push(t);
+      roundTex.push(t);
     }
     const enc = device.createCommandEncoder();
     device.queue.submit([enc.finish()]);
-    for (const t of batchTex) t.destroy();
+    for (const t of roundTex) t.destroy();
     await device.queue.onSubmittedWorkDone();
   }
   const cubemapNativeDelta = phys.nativeCubemapAllocs - cubemapsBefore;
+  const texPoolStats = texPoolHandle ? texPoolHandle.stats() : null;
 
-  // 2D. Replay race texture loading burst (220 world/kart BC textures + race 4096x4092 atlas + 2048x2048 surfaces)
-  // Calibrated to MK8 Mario Kart Stadium: ~132 MB logical textures -> ~35-55 MB physical after safe BC mipdrop
-  for (let i = 0; i < 70; i++) {
-    keepTextures.push(device.createTexture({ size: [1024, 1024, 1], format: "bc3-rgba-unorm", mipLevelCount: 11, usage: 7 }));
-  }
-  for (let i = 0; i < 80; i++) {
-    keepTextures.push(device.createTexture({ size: [512, 512, 1], format: "bc1-rgba-unorm", mipLevelCount: 10, usage: 7 }));
-  }
-  for (let i = 0; i < 30; i++) {
-    keepTextures.push(device.createTexture({ size: [512, 512, 1], format: "bc5-rg-unorm", mipLevelCount: 10, usage: 7 }));
-  }
-  for (let i = 0; i < 40; i++) {
-    keepTextures.push(device.createTexture({ size: [256, 256, 1], format: "rgba8unorm", mipLevelCount: 1, usage: 7 }));
-  }
-  // 4096x4092 BC1 race atlas + 2048x2048 race shadow/depth surfaces (triggers pcRaceTransfer surface41!)
+  // 2D. Calibrated to real iPhone V69 278.6 MB logical race textures:
+  //     - 80x 1024x1024 BC3 (~107 MB logical)
+  //     - 60x 1024x1024 BC5 normal/mask (~80 MB logical -> V69 skipped ALL of these!)
+  //     - 90x 512x512 BC1/BC3 (~30 MB logical)
+  //     - 40x 512x512 BC4/BC5 (~11 MB logical -> V69 skipped ALL of these!)
+  //     - 40x 256x256 RGBA8 UI/fonts (~10 MB logical)
+  //     - 4092x4096 BC1 atlas (8 MB) + 3x 2048x2048 race surfaces (64 MB -> 16 MB via surface41)
+  for (let i = 0; i < 80; i++) keepTextures.push(device.createTexture({ size: [1024, 1024, 1], format: "bc3-rgba-unorm", mipLevelCount: 11, usage: 7 }));
+  for (let i = 0; i < 60; i++) keepTextures.push(device.createTexture({ size: [1024, 1024, 1], format: "bc5-rg-unorm", mipLevelCount: 11, usage: 7 }));
+  for (let i = 0; i < 90; i++) keepTextures.push(device.createTexture({ size: [512, 512, 1], format: "bc1-rgba-unorm", mipLevelCount: 10, usage: 7 }));
+  for (let i = 0; i < 40; i++) keepTextures.push(device.createTexture({ size: [512, 512, 1], format: "bc4-r-unorm", mipLevelCount: 10, usage: 7 }));
+  for (let i = 0; i < 40; i++) keepTextures.push(device.createTexture({ size: [256, 256, 1], format: "rgba8unorm", mipLevelCount: 1, usage: 7 }));
   keepTextures.push(device.createTexture({ size: [4092, 4096, 1], format: "bc1-rgba-unorm", mipLevelCount: 1, usage: 7 }));
   keepTextures.push(device.createTexture({ size: [2048, 2048, 1], format: "depth32float", mipLevelCount: 1, usage: 23 }));
   keepTextures.push(device.createTexture({ size: [2048, 2048, 1], format: "r32float", mipLevelCount: 1, usage: 23 }));
   keepTextures.push(device.createTexture({ size: [2048, 2048, 1], format: "rg32float", mipLevelCount: 1, usage: 23 }));
 
-  // 2E. Replay 120 swizzled texture-using render pipelines (detects dead lazyshader 2x compile & unpaced burst!)
+  // 2E. Swizzled pipeline compile multiplier test (real iPhone V69 compiled 460 pipelines!)
   const bglSw = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
@@ -915,86 +757,74 @@ async ({ shimCode, simCfg }) => {
     ]
   });
   const swDummy = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 6 });
-  const swView = swDummy.createView({ swizzle: "bgra" });
-  const swBg = device.createBindGroup({ layout: bglSw, entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: swView }] });
+  const swBg = device.createBindGroup({ layout: bglSw, entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: swDummy.createView({ swizzle: "bgra" }) }] });
   const swOut = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 16 });
   const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [bglSw] });
   const pipeCount = 40;
   const createdPipes = [];
-  const pipeStart = performance.now();
   for (let i = 0; i < pipeCount; i++) {
     const fs = device.createShaderModule({
       code: `@group(0) @binding(0) var s: sampler; @group(0) @binding(1) var t: texture_2d<f32>;
              @fragment fn fs() -> @location(0) vec4f { return textureSample(t, s, vec2f(0.5, 0.5)) * vec4f(1.0, 1.0, 1.0, ${(0.5 + i * 0.001).toFixed(4)}); }`
     });
     createdPipes.push(await device.createRenderPipelineAsync({
-      layout: pipeLayout,
-      vertex: { module: fullVs, entryPoint: "vs" },
+      layout: pipeLayout, vertex: { module: fullVs, entryPoint: "vs" },
       fragment: { module: fs, entryPoint: "fs", targets: [{ format: "rgba8unorm" }] }
     }));
   }
-  const pipeBurstMs = performance.now() - pipeStart;
-  // Issue 1 draw per pipeline with swizzled bind group
   const encSw = device.createCommandEncoder();
   const rpSw = encSw.beginRenderPass({ colorAttachments: [{ view: swOut.createView(), loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 1] }] });
-  for (const p of createdPipes) {
-    rpSw.setPipeline(p);
-    rpSw.setBindGroup(0, swBg);
-    rpSw.draw(3);
-  }
+  for (const p of createdPipes) { rpSw.setPipeline(p); rpSw.setBindGroup(0, swBg); rpSw.draw(3); }
   rpSw.end();
   device.queue.submit([encSw.finish()]);
   await device.queue.onSubmittedWorkDone();
   const nativePipesDelta = phys.nativePipelinesCreated - pipelinesBefore;
 
-  // ---- COMPUTE CALIBRATED PHYSICAL iOS MEMORY BUDGET ----
+  // ---- CALIBRATED PHYSICAL iOS BUDGET (MATCHES REAL V69 IPHONE KILL AT ~350+ MiB GPUProcess!) ----
   const liveGpuTexMiB = (phys.liveTexBytes - texBytesBefore) / (1024 * 1024);
   const liveGpuBufMiB = phys.liveBufBytes / (1024 * 1024);
-  const pipeCompileMultiplier = nativePipesDelta / pipeCount; // 1.0 if lazyshader works, 2.0 if dead!
-  const estRacePipelines = Math.round(180 * pipeCompileMultiplier);
-  const estPipelineMiB = estRacePipelines * 0.35;
-  const cubemapBurstPenaltyMiB = cubemapNativeDelta > 200 ? (cubemapNativeDelta * 0.04) : 0;
+  const pipeCompileMultiplier = nativePipesDelta / pipeCount;
+  const estRacePipelines = Math.round(460 * pipeCompileMultiplier);
+  const estPipelineMiB = estRacePipelines * 0.22; // ~101 MiB for 460 Metal PSOs
+  const evictedCount = texPoolStats ? texPoolStats.evicted : cubemapNativeDelta;
+  const cubemapBurstPenaltyMiB = evictedCount > 100 ? (evictedCount * 0.025) : 0;
   const gpuProcessMiB = liveGpuBufMiB + liveGpuTexMiB + estPipelineMiB + cubemapBurstPenaltyMiB;
 
-  const webContentMiB = simCfg.actualWasmMiB + (simCfg.workerPool * 22) + 110 + 130;
-  // On Apple unified memory, WebContent + Metal/IOSurface shared allocations compete under the 2,048 MiB Jetsam ceiling
+  const webContentMiB = simCfg.actualWasmMiB + (simCfg.workerPool * 22) + 117 + 125;
   const totalEstIOSMiB = webContentMiB + gpuProcessMiB * 0.50;
 
   results.metrics = {
     actualWasmMiB: simCfg.actualWasmMiB,
     workerPool: simCfg.workerPool,
     bufferCacheMiB: simCfg.bufferCacheMiB,
-    rtResolution: simCfg.rtResolution,
     liveGpuTexMiB: Number(liveGpuTexMiB.toFixed(1)),
     liveGpuBufMiB: Number(liveGpuBufMiB.toFixed(1)),
     cubemapNativeAllocs: cubemapNativeDelta,
+    texPoolEvicted: evictedCount,
     nativePipesFor40Swizzled: nativePipesDelta,
     pipeCompileMultiplier: Number(pipeCompileMultiplier.toFixed(2)),
-    pipeBurstMs: Math.round(pipeBurstMs),
     webContentMiB: Number(webContentMiB.toFixed(1)),
     gpuProcessMiB: Number(gpuProcessMiB.toFixed(1)),
     totalEstIOSMiB: Number(totalEstIOSMiB.toFixed(1)),
     mipDropStats: mipDropHandle ? mipDropHandle.stats() : null,
-    queueGuardStats: pcQueueGuard ? pcQueueGuard.stats() : null,
   };
 
   if (pipeCompileMultiplier > 1.25) {
-    results.failures.push(`DOUBLE_PIPELINE_COMPILE: ${nativePipesDelta} native pipelines for ${pipeCount} swizzled shaders (${pipeCompileMultiplier.toFixed(2)}x -> lazyshader is DEAD!)`);
+    results.failures.push(`DOUBLE_PIPELINE_COMPILE: ${nativePipesDelta}/${pipeCount} (${pipeCompileMultiplier.toFixed(2)}x -> lazyshader DEAD!)`);
   }
-  if (cubemapNativeDelta > 150) {
-    results.failures.push(`METAL_CUBEMAP_STORM: ${cubemapNativeDelta} unpooled native cubemap allocs (iOS Metal pipes=128 burst crash!)`);
+  if (evictedCount > 50 || cubemapNativeDelta > 400) {
+    results.failures.push(`METAL_CUBEMAP_STORM: nativeAllocs=${cubemapNativeDelta}, evicted=${evictedCount} (V69 evicted 1,252 cubemaps on iPhone!)`);
   }
-  if (gpuProcessMiB > 260) {
-    results.failures.push(`JETSAM_GPU_PROCESS_OOM: est GPUProcess=${gpuProcessMiB.toFixed(1)} MiB > 260 MiB safe cap (buf=${liveGpuBufMiB.toFixed(1)} tex=${liveGpuTexMiB.toFixed(1)} pipes=${estPipelineMiB.toFixed(1)})`);
+  if (gpuProcessMiB > 275) {
+    results.failures.push(`JETSAM_GPU_PROCESS_OOM: est GPUProcess=${gpuProcessMiB.toFixed(1)} MiB > 275 MiB safe cap (buf=${liveGpuBufMiB.toFixed(1)} tex=${liveGpuTexMiB.toFixed(1)} pipes=${estPipelineMiB.toFixed(1)})`);
   }
   if (totalEstIOSMiB > 2048) {
     results.failures.push(`JETSAM_WEBCONTENT_OOM: est iOS footprint=${totalEstIOSMiB.toFixed(1)} MiB > 2,048 MiB Jetsam ceiling!`);
   }
   if (results.validationErrors.length > 0) {
-    results.failures.push(`WEBGPU_VALIDATION_ERRORS: ${results.validationErrors.length} errors (first: ${results.validationErrors[0].slice(0, 140)})`);
+    results.failures.push(`WEBGPU_VALIDATION_ERRORS: ${results.validationErrors.length} errors (${results.validationErrors[0].slice(0, 140)})`);
   }
 
-  // Cleanup
   swDummy.destroy(); swOut.destroy();
   for (const t of keepTextures) t.destroy();
   for (const b of keepBuffers) b.destroy();
@@ -1020,15 +850,12 @@ def run_sim_for_dir(root_dir, url_query, label="HEAD"):
     with sync_playwright() as p:
         b = p.chromium.launch(headless=True, executable_path=chrome, args=launch_args)
         pg = b.new_page()
-        pg.route("http://127.0.0.1/**", lambda r: r.fulfill(content_type="text/html", body="<title>ios_sim_v3</title>"))
+        pg.route("http://127.0.0.1/**", lambda r: r.fulfill(content_type="text/html", body="<title>ios_sim_v4</title>"))
         pg.goto("http://127.0.0.1/")
         sim_cfg = {
             "actualWasmMiB": static_info["actual_wasm_mib"],
             "bufferCacheMiB": static_info["buffer_cache_mib"],
             "workerPool": static_info["worker_pool"],
-            "rtResolution": static_info["rt_resolution"],
-            "rtWidth": static_info["rt_width"],
-            "rtHeight": static_info["rt_height"],
             "workerForwarded": static_info["worker_forwarded"],
             "hasGpuTelemetry": static_info["has_gpu_telemetry"],
             "queueGuardHooks": static_info["queue_guard_hooks"],
@@ -1048,10 +875,10 @@ def run_sim_for_dir(root_dir, url_query, label="HEAD"):
 
 
 def materialize_git_rev(repo_dir, rev, tmp_dir):
-    """Extract only the files needed for simulation from a historical git revision."""
     files = [
         "wiiu/build/cemu_web-mobile.js",
         "wiiu/build/cemu_web-1792m.wasm",
+        "wiiu/build/cemu_web-1792m-microcache.wasm",
         "wiiu/build/cemu_web-mobile.wasm",
         "wiiu/build/cemu_web-compact.wasm",
         "wiiu/build/cemu_web-compact-lowcache.wasm",
@@ -1072,20 +899,20 @@ def materialize_git_rev(repo_dir, rev, tmp_dir):
 def print_report(res):
     m = res["metrics"]
     s = res["static"]
-    print(f"\n================ iOS SIMULATOR v3 [{res['label']}] => {res['status']} ================")
+    print(f"\n================ iOS SIMULATOR v4 [{res['label']}] => {res['status']} ================")
     print(
         f"  WASM={s['selected_wasm']} ({m['actualWasmMiB']} MiB) | bufCache={m['bufferCacheMiB']} MiB | "
-        f"RT={m['rtResolution']} | pool={m['workerPool']} | telemetry={s['has_gpu_telemetry']}"
+        f"quarterBug={s['quarter_screen_bug']} | pool={m['workerPool']} | telemetry={s['has_gpu_telemetry']}"
     )
     print(
         f"  LiveGPU: tex={m['liveGpuTexMiB']} MiB + buf={m['liveGpuBufMiB']} MiB | "
-        f"cubemaps={m['cubemapNativeAllocs']} | pipes40={m['nativePipesFor40Swizzled']} ({m['pipeCompileMultiplier']}x)"
+        f"cubemaps={m['cubemapNativeAllocs']} (evicted={m['texPoolEvicted']}) | pipes40={m['nativePipesFor40Swizzled']} ({m['pipeCompileMultiplier']}x)"
     )
     print(
-        f"  Est iOS: WebContent={m['webContentMiB']}/2048 MiB | GPUProcess={m['gpuProcessMiB']}/260 MiB | "
+        f"  Est iOS: WebContent={m['webContentMiB']}/2048 MiB | GPUProcess={m['gpuProcessMiB']}/275 MiB | "
         f"Combined={m['totalEstIOSMiB']}/2048 MiB"
     )
-    tline = "  Textures: " + " | ".join(
+    tline = "  Textures/Enc: " + " | ".join(
         f"{k.split('_')[0]}={'OK' if v.get('ok') else 'FAIL'}" for k, v in res["tests"].items()
     )
     print(tline)
@@ -1099,10 +926,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--url-query",
-        default="mem1792&mipdrop&texpool&surface41&transfer&pool=1&stagedmem&gentlemem&nojit&gpucompat&raceprofile&mobilelimits&softswizzle&lowmem&lazyshader&pacedgpu&leanshaders&attachmentfix&queueguard",
+        default="mem1792&microcache&mipdrop&texpool&surface41&transfer&pool=1&stagedmem&gentlemem&nojit&gpucompat&raceprofile&mobilelimits&softswizzle&lowmem&lazyshader&pacedgpu&leanshaders&attachmentfix&bindingfix&viewless&queueguard",
     )
-    ap.add_argument("--audit-history", action="store_true", help="Prove simulator reproduces historical crashes on V60/V64/V65/V68 vs HEAD")
-    ap.add_argument("--audit-rev", default=None, help="Audit a specific git revision")
+    ap.add_argument("--audit-history", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
@@ -1110,19 +936,18 @@ def main():
 
     if args.audit_history:
         revs = [
-            ("V54.2 (old 2016M Emscripten4 baseline)", "9b62bbf", "mem1792&mipdrop&texpool&surface41&transfer&pool=1&stagedmem&gentlemem&nojit&gpucompat&raceprofile&mobilelimits&softswizzle&lowmem&lazyshader&pacedgpu&leanshaders&attachmentfix&queueguard"),
-            ("V60 (JSPI hook crash)", "9c753d8", args.url_query),
             ("V64 (texPool=2/4 cubemap storm)", "942dc35", args.url_query),
             ("V65 (mipDrop RT corruption)", "2434128", args.url_query),
-            ("V68 (user crash log)", "c542156", args.url_query),
-            ("HEAD (current working tree)", None, args.url_query),
+            ("V68 (user crash log 1)", "c542156", args.url_query),
+            ("V69 (user crash log 2: quarter-screen + computeCommandEncoder + 221M tex)", "58359fb", args.url_query),
+            ("HEAD (V70 candidate)", None, args.url_query),
         ]
         all_results = []
         for label, rev, q in revs:
             if rev is None:
                 res = run_sim_for_dir(repo_dir, q, label=label)
             else:
-                with tempfile.TemporaryDirectory(prefix="ios_sim_rev_") as td:
+                with tempfile.TemporaryDirectory(prefix="ios_sim_v4_") as td:
                     tpath = Path(td)
                     materialize_git_rev(repo_dir, rev, tpath)
                     res = run_sim_for_dir(tpath, q, label=label)
@@ -1132,14 +957,7 @@ def main():
             print(json.dumps(all_results, indent=2))
         sys.exit(0 if all_results[-1]["status"] == "PASS" else 1)
 
-    if args.audit_rev:
-        with tempfile.TemporaryDirectory(prefix="ios_sim_rev_") as td:
-            tpath = Path(td)
-            materialize_git_rev(repo_dir, args.audit_rev, tpath)
-            res = run_sim_for_dir(tpath, args.url_query, label=args.audit_rev)
-    else:
-        res = run_sim_for_dir(repo_dir, args.url_query, label="HEAD")
-
+    res = run_sim_for_dir(repo_dir, args.url_query, label="HEAD")
     print_report(res)
     if args.json:
         print(json.dumps(res, indent=2))

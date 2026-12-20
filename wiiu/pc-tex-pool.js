@@ -1,6 +1,6 @@
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
-// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures in 460ms.
-function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 160 } = {}) {
+// across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences.
+function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
@@ -10,9 +10,10 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
   let flushScheduled = false;
   let disabled = false;
   let totalHeld = 0;
+  let heldBytes = 0;
   const stats = { hits: 0, misses: 0, pooled: 0, evicted: 0, peakHeld: 0 };
 
-  function matchKey(d) {
+  function matchInfo(d) {
     if (!d || d.format !== "rg11b10ufloat" || d.usage !== 23) return null;
     if ((d.dimension ?? "2d") !== "2d" || (d.mipLevelCount ?? 1) !== 1 || (d.sampleCount ?? 1) !== 1) return null;
     const sz = d.size;
@@ -21,7 +22,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
     const h = sz.height ?? sz[1] ?? 0;
     const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
     if (w < 1 || w > 32 || h < 1 || h > 32 || z < 1 || z > 5) return null;
-    return `${w}x${h}x${z}`;
+    return { key: `${w}x${h}x${z}`, bytes: w * h * z * 4 };
   }
 
   function destroyAll() {
@@ -37,6 +38,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
     }
     free.clear();
     totalHeld = 0;
+    heldBytes = 0;
     stats.pooled = 0;
   }
 
@@ -52,6 +54,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
       if (!list) { list = []; free.set(item.key, list); }
       if (list.length >= maxPerKey) {
         totalHeld--;
+        heldBytes = Math.max(0, heldBytes - item.bytes);
         stats.evicted++;
         try { item.origDestroy(); } catch {}
       } else {
@@ -101,12 +104,13 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
   };
 
   device.createTexture = d => {
-    const key = disabled ? null : matchKey(d);
-    if (key) {
-      const list = free.get(key);
+    const info = disabled ? null : matchInfo(d);
+    if (info) {
+      const list = free.get(info.key);
       if (list && list.length) {
         const item = list.pop();
         totalHeld--;
+        heldBytes = Math.max(0, heldBytes - item.bytes);
         stats.pooled--;
         stats.hits++;
         live.add(item.tex);
@@ -115,22 +119,23 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 24, maxTotal = 16
       }
     }
     const tex = makeTexture(d);
-    if (!key) return tex;
+    if (!info) return tex;
     stats.misses++;
     live.add(tex);
     const origDestroy = tex.destroy.bind(tex);
     tex.destroy = () => {
       if (!live.has(tex)) return;
       live.delete(tex);
-      const list = free.get(key);
-      if (disabled || totalHeld >= maxTotal || (list && list.length >= maxPerKey)) {
+      const list = free.get(info.key);
+      if (disabled || totalHeld >= maxTotal || heldBytes + info.bytes > maxBytes || (list && list.length >= maxPerKey)) {
         stats.evicted++;
         origDestroy();
         return;
       }
       totalHeld++;
+      heldBytes += info.bytes;
       if (totalHeld > stats.peakHeld) stats.peakHeld = totalHeld;
-      retiring.push({ tex, key, origDestroy });
+      retiring.push({ tex, key: info.key, bytes: info.bytes, origDestroy });
       if (!flushScheduled) scheduleFlush();
     };
     return tex;

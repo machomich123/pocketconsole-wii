@@ -1,6 +1,6 @@
-// Safely drop top 1-2 mip levels of large non-render-target BC1/BC2/BC3/BC7 textures
-// to cut ~80-94% of world-texture VRAM on iOS Safari/Metal WITHOUT corrupting render targets,
-// UI/fonts (RGBA8), lighting/LUTs, or BC4/BC5 normal/alpha/eye/smoke maps.
+// Safely drop top mip levels of non-render-target BC1-BC7 textures to cut ~100+ MiB
+// of live GPU texture memory on iOS Safari/Metal WITHOUT touching render targets,
+// RGBA8 UI/fonts, or lighting/LUT formats, while preserving small BC4/BC5 eye/smoke maps.
 function pcInstallMipDrop(device, report = null) {
   const makeTexture = device.createTexture.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
@@ -31,25 +31,33 @@ function pcInstallMipDrop(device, report = null) {
     const usage = d?.usage ?? 0;
     const dim = d?.dimension ?? "2d";
     const samples = d?.sampleCount ?? 1;
-    // Strict safety: ONLY non-render-target 2D single-sample BC1/BC2/BC3/BC7 textures (never RGBA/UI/RT/LUT/BC4/BC5).
-    const isColorBC = /^bc[1237]/.test(fmt);
-    if (isColorBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
+    // Strict safety: ONLY non-render-target 2D single-sample BC1-BC7 textures (never RGBA/UI/RT/LUT).
+    const isBC = /^bc[1-7]/.test(fmt);
+    if (isBC && mips >= 2 && (usage & 16) === 0 && dim === "2d" && samples === 1 && d.size) {
       const sz = d.size;
       const w = sz.width ?? sz[0] ?? 0;
       const h = sz.height ?? sz[1] ?? 0;
       const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
       const align = 4;
       const maxDim = Math.max(w, h);
-      // Dropping 2 mips on >=512px saves 93.75% VRAM while keeping >=128-256px crisp detail.
-      // Dropping 1 mip on >=256px saves 75% VRAM while keeping >=128px detail.
+      const isMaskOrNormal = /^bc[45]/.test(fmt);
       let want = 0;
-      if (maxDim >= 512 && mips >= 3) want = 2;
-      else if (maxDim >= 256 && mips >= 2) want = 1;
+      if (isMaskOrNormal) {
+        // Large BC4/BC5 normal/mask maps: keep >=128px crisp, protect <=128px eyes/smoke/decals!
+        if (maxDim >= 512 && mips >= 3) want = 2;
+        else if (maxDim >= 256 && mips >= 2) want = 1;
+      } else {
+        // Proven V46 BC1/BC2/BC3/BC7 curve (reaches MK8 race on iPhone): cuts 75-98.4% VRAM
+        if (maxDim >= 1024 && mips >= 4) want = 3;
+        else if (maxDim >= 256 && mips >= 3) want = 2;
+        else if (maxDim >= 128 && mips >= 2) want = 1;
+      }
+      const minFloor = isMaskOrNormal ? 128 : 64;
       let drop = 0;
       for (let k = want; k >= 1; k--) {
         const div = align * (1 << k);
         const nw = w >> k, nh = h >> k;
-        if (w >= div && h >= div && (w % div === 0) && (h % div === 0) && Math.max(nw, nh) >= 128) {
+        if (w >= div && h >= div && (w % div === 0) && (h % div === 0) && Math.max(nw, nh) >= minFloor) {
           drop = k;
           break;
         }
