@@ -63,6 +63,10 @@ def main():
             failures.append('MISSING_JSPI_TEXTURE_PACING: _wgpuDeviceCreateTexture is not JSPI-suspended (causes iOS Metal pipes=128 burst crash!)')
             print('STATUS: FAIL ->', failures, flush=True)
             os._exit(1)
+        if 'maxPerKey = 16, maxTotal = 64' not in mjs:
+            failures.append('TEX_POOL_TOO_SMALL: pcInstallTexPool needs maxPerKey=16, maxTotal=64 (otherwise iOS Metal allocates 2,400+ cubemap textures in 460ms at pipes=128!)')
+            print('STATUS: FAIL ->', failures, flush=True)
+            os._exit(1)
     with sync_playwright() as p:
         b = p.chromium.launch(
             headless=False,

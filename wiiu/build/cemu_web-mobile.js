@@ -611,7 +611,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
 /* pc-tex-pool.js */
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
 // across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures in 460ms.
-function pcInstallTexPool(device, report = null, { maxPerKey = 2, maxTotal = 4 } = {}) {
+function pcInstallTexPool(device, report = null, { maxPerKey = 16, maxTotal = 64 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
