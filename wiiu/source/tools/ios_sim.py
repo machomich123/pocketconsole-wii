@@ -451,6 +451,21 @@ async ({ shimCode, simCfg }) => {
   device.createRenderPipeline = function(d) { phys.nativePipelinesCreated++; return rawCreateRenderPipeline(d); };
   device.createRenderPipelineAsync = function(d) { phys.nativePipelinesCreated++; return rawCreateRenderPipelineAsync(d); };
   device.queue.submit = function(cbs) { phys.submits++; return rawSubmit(cbs); };
+  // Emulate verified physical iPhone OS 27_3_0 WebKit/Metal driver bug (color-check v7 FAIL 17b):
+  // copyTextureToTexture(2D -> 3D) silently drops writes when dst.origin.z > 0!
+  const rawCreateEncoder = device.createCommandEncoder.bind(device);
+  device.createCommandEncoder = function(...a) {
+    const enc = rawCreateEncoder(...a);
+    const rawT2T = enc.copyTextureToTexture.bind(enc);
+    enc.copyTextureToTexture = function(src, dst, sz) {
+      const dz = dst?.origin ? (Array.isArray(dst.origin) ? dst.origin[2] : dst.origin.z) || 0 : 0;
+      if (src?.texture?.dimension === "2d" && dst?.texture?.dimension === "3d" && dz > 0) {
+        return; // Exact iOS 27.3.0 silent drop
+      }
+      return rawT2T(src, dst, sz);
+    };
+    return enc;
+  };
 
   // ---- LAYER 1: INSTANTIATE ACTUAL SHIPPED SHIMS ----
   const logs = [];
@@ -461,6 +476,7 @@ async ({ shimCode, simCfg }) => {
   const factory = new Function(
     "Module", "pcPresenter", "pcQueueGuard", "pcFreezeTrack", "pcRetire",
     shimCode + `\nreturn {
+      pcInstall3DCopyFix: typeof pcInstall3DCopyFix==='function'?pcInstall3DCopyFix:null,
       pcInstallSwizzle: typeof pcInstallSwizzle==='function'?pcInstallSwizzle:null,
       pcInstallAttachmentFix: typeof pcInstallAttachmentFix==='function'?pcInstallAttachmentFix:null,
       pcRaceTransfer: typeof pcRaceTransfer==='function'?pcRaceTransfer:null,
@@ -476,6 +492,7 @@ async ({ shimCode, simCfg }) => {
 
   if (Module.pcQueueGuard && shims.pcInstallQueueGuard) pcQueueGuard = shims.pcInstallQueueGuard(device, () => {}, 8, 750);
   if (shims.pcGpuTelemetry && simCfg.hasGpuTelemetry) shims.pcGpuTelemetry(device);
+  if (shims.pcInstall3DCopyFix) shims.pcInstall3DCopyFix(device);
   if (shims.pcInstallRg11LutFix) shims.pcInstallRg11LutFix(device);
   if (Module.pcSoftSwizzle && shims.pcInstallSwizzle) shims.pcInstallSwizzle(device);
   if (Module.pcAttachmentFix && shims.pcInstallAttachmentFix) shims.pcInstallAttachmentFix(device);
@@ -700,6 +717,43 @@ async ({ shimCode, simCfg }) => {
     results.tests.T7_giant_1mip_bc1_atlas = { ok, physW: atlas.width, physH: atlas.height, px, err: err?.message || null };
     if (!ok) results.failures.push(`T7_GIANT_BC1_ATLAS_NOT_REDUCED: phys=${atlas.width}x${atlas.height} (want <=2048), px=${JSON.stringify(px)}, err=${err?.message || "none"}`);
     atlas.destroy(); stg.destroy();
+  }
+
+  // T8: Exact MK8 8x8x8 3D rg11b10ufloat LUT via PassCopyBack (2D proxy -> 3D lut, z=0..7)
+  //     under verified iPhone OS 27_3_0 copyTextureToTexture z>0 drop bug (catches yellow-green world + black asphalt speckles!)
+  {
+    device.pushErrorScope("validation");
+    const proxy = device.createTexture({ size: [64, 64, 1], format: "rg11b10ufloat", usage: 23 });
+    const lut = device.createTexture({ size: [8, 8, 8], dimension: "3d", format: "rg11b10ufloat", usage: 23 });
+    const enc = device.createCommandEncoder();
+    for (let z = 0; z < 8; z++) {
+      const fsZ = device.createShaderModule({ code: `@fragment fn main()->@location(0) vec4f{return vec4f(${z===0?1:0},0.0,${(z/7).toFixed(4)},1.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: fullVs, entryPoint: "vs" }, fragment: { module: fsZ, entryPoint: "main", targets: [{ format: "rg11b10ufloat" }] } });
+      const rp = enc.beginRenderPass({ colorAttachments: [{ view: proxy.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.draw(3); rp.end();
+      enc.copyTextureToTexture({ texture: proxy, origin: [0, 0, 0] }, { texture: lut, origin: [0, 0, z] }, [8, 8, 1]);
+    }
+    device.queue.submit([enc.finish()]);
+    const sample3DAt = async (uvZ) => {
+      const out = device.createTexture({ size: [4, 4, 1], format: "rgba8unorm", usage: 17 });
+      const fs = device.createShaderModule({ code: `@group(0) @binding(0) var s:sampler;@group(0) @binding(1) var t:texture_3d<f32>;@fragment fn main()->@location(0) vec4f{return textureSampleLevel(t,s,vec3f(0.5,0.5,${uvZ}),0.0);}` });
+      const pipe = device.createRenderPipeline({ layout: "auto", vertex: { module: fullVs, entryPoint: "vs" }, fragment: { module: fs, entryPoint: "main", targets: [{ format: "rgba8unorm" }] } });
+      const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: linSampler }, { binding: 1, resource: lut.createView({ dimension: "3d" }) }] });
+      const e2 = device.createCommandEncoder();
+      const rp = e2.beginRenderPass({ colorAttachments: [{ view: out.createView(), loadOp: "clear", storeOp: "store", clearValue: [0,0,0,1] }] });
+      rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(3); rp.end();
+      device.queue.submit([e2.finish()]);
+      const px = await readPixel(out);
+      out.destroy();
+      return px;
+    };
+    const pxZ0 = await sample3DAt("0.03");
+    const pxZ7 = await sample3DAt("0.97");
+    const err = await device.popErrorScope();
+    const ok = !err && pxZ0[0] > 240 && pxZ7[2] > 240;
+    results.tests.T8_ios27_3d_lut_copy = { ok, pxZ0, pxZ7, err: err?.message || null };
+    if (!ok) results.failures.push(`T8_3D_LUT_IOS27_CORRUPTION: z0=${JSON.stringify(pxZ0)} z7=${JSON.stringify(pxZ7)} (iOS 27.3.0 2D->3D copyTextureToTexture z>0 drop -> yellow-green world + black speckles!), err=${err?.message || "none"}`);
+    proxy.destroy(); lut.destroy();
   }
 
   // =========================================================================
@@ -958,7 +1012,7 @@ def materialize_git_rev(repo_dir, rev, tmp_dir):
 def print_report(res):
     m = res["metrics"]
     s = res["static"]
-    print(f"\n================ iOS SIMULATOR v5 [{res['label']}] => {res['status']} ================")
+    print(f"\n================ iOS SIMULATOR v6 [{res['label']}] => {res['status']} ================")
     print(
         f"  WASM={s['selected_wasm']} ({m['actualWasmMiB']} MiB) | bufCache={m['bufferCacheMiB']} MiB | "
         f"quarterBug={s['quarter_screen_bug']} | pool={m['workerPool']} | telemetry={s['has_gpu_telemetry']}"
@@ -1002,7 +1056,9 @@ def main():
             ("V68 (user crash log 1)", "c542156", args.url_query),
             ("V69 (user crash log 2: quarter-screen + computeCommandEncoder + 221M tex)", "58359fb", args.url_query),
             ("V70 (user crash log 3: 174M tex + 384 idle pool + viewless OOM)", "6ac1c4b", v70_query),
-            ("HEAD (V71 candidate)", None, args.url_query),
+            ("V71 (entered race 45 FPS, yellow-green + black speckles 3D LUT bug)", "1a50086", args.url_query),
+            ("V74 (32px BC floor + 4x atlas, still missing 3D LUT copy fix)", "48ef3a5", args.url_query),
+            ("HEAD (V75 candidate)", None, args.url_query),
         ]
         all_results = []
         for label, rev, q in revs:

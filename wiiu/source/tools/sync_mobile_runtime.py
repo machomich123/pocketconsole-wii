@@ -12,6 +12,7 @@ SHIM_FILES = [
     "pc-presenter.js",
     "pc-retirement-queue.js",
     "pc-gpu-telemetry.js",
+    "pc-3d-copy-fix.js",
     "pc-freeze-inspector.js",
     "pc-color-probe.js",
     "pc-soft-swizzle.js",
@@ -142,6 +143,7 @@ def main():
         'if(Module["pcFreezeShared"]&&!pcFreezeTrack&&typeof pcMakeFreezeTracker==="function"){'
         'try{pcFreezeTrack=pcMakeFreezeTracker(Module["pcFreezeShared"],(kind,profile)=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile})));pcInstallFreezeTracker(device,pcFreezeTrack,!!Module["pcCaptureOps"]);}catch(e){err("[pcShim freeze] "+e);}}'
         'try{if(typeof pcGpuTelemetry==="function")pcGpuTelemetry(device);}catch(e){err("[pcShim telemetry] "+e);}'
+        'try{if(typeof pcInstall3DCopyFix==="function")pcInstall3DCopyFix(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"copy3dFix",profile:p})));}catch(e){err("[pcShim copy3dfix] "+e);}'
         'try{if(Module["pcSoftSwizzle"]&&typeof pcInstallSwizzle==="function")pcInstallSwizzle(device);}catch(e){err("[pcShim softswizzle] "+e);}'
         'try{if(Module["pcColorProbe"]&&typeof pcInstallColorProbe==="function")pcInstallColorProbe(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"colorProbe",profile:p})));}catch(e){err("[pcShim colorprobe] "+e);}'
         'try{if(Module["pcAttachmentFix"]&&typeof pcInstallAttachmentFix==="function")pcInstallAttachmentFix(device);}catch(e){err("[pcShim attachmentfix] "+e);}'
