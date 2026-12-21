@@ -23,5 +23,6 @@ assert cache_sites(base)[0] == 32 and cache_sites(micro)[0] == 16
 assert patch_bytes(base, NEW_16M) == micro
 assert sum(a!=b for a,b in zip(base,micro)) == 3
 assert b"memory\x02\x03\x80\xce\x01\x80\xce\x01" in base
+assert b"pages: %u" in base and b"jit budget:" in base
 assert b"CEMU_JIT_MODULES" in base and b"CEMU_JIT_KB" in base
 print("PASS 1648 MiB, JIT configuration, 5/6 byte constants, three exact byte changes")

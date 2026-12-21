@@ -38,7 +38,7 @@ function freezeSample(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"86",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"87",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -61,9 +61,11 @@ window.pcRunTiming=line=>{
  if(!run)return;
  const d=run.timing??={};
  let m;
- if((m=line.match(/jit budget: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)/))){
-   const [,modules,bytes,hot,reason,rejected,us]=m.map(Number);
-   run.jit={...run.jit,limits:{modules,bytes,hot},cap:["open","modules","bytes"][reason],rejected,compileMs:Math.round(us/1000)};
+ if((m=line.match(/jit budget: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)(?: pages: (\d+))?/))){
+   const [,modules,bytes,hot,reason,rejected,us,pages]=m.map(Number);
+   // The wasm32 root has 65,536 four-byte pointers. Page payload excludes allocator overhead.
+   const table=Number.isFinite(pages)?{jumpPages:pages,jumpKiB:pages*4+(run.actualConfig?.jit?256:0)}:{};
+   run.jit={...run.jit,...table,limits:{modules,bytes,hot},cap:["open","modules","bytes"][reason],rejected,compileMs:Math.round(us/1000)};
  }else if((m=line.match(/jit funcs: (\d+) in (\d+) modules \((\d+) KB, (\d+) failed\)\s+enters\/s: (\d+)\s+calls\/s: (\d+)/))){
    const [,funcs,modules,kb,failed,enters,calls]=m.map(Number);
    run.jit={...run.jit,funcs,modules,kb,failed,enters,calls};
@@ -124,7 +126,8 @@ window.pcRunGpu=(kind,gpu)=>{
   const queue=gpu.queueGuard;
   tail.push([Math.round(performance.now()-base),freezeLastFrame,run.currentHeap,run.currentLive,
     run.currentTexture,liveMiB,gpu.pipelinesCreated,gpu.lazy?.count,gpu.lazy?.loadPauses||0,
-    gpu.lastFenceMs,queue?queue.submitted-queue.completed:null]);
+    gpu.lastFenceMs,queue?queue.submitted-queue.completed:null,run.jit?.jumpKiB,
+    freezeLastFrame==null?null:Math.round(performance.now()-freezeProgressAt)]);
   run.emergency={...run.emergency,loadTail:tail};
   run.gpuActivity=gpu;checkpoint("gpuActivity",gpu);event("gpuActivity",gpu);return;}
  run.device[kind]=gpu;event("capabilities",kind,true);
@@ -143,7 +146,7 @@ window.pcShortReport=()=>{
  const fault=r.firstFault?{ms:r.firstFault.ms,data:String(r.firstFault.data).slice(0,350)}:null;
  const perfOut=perf.n?{n:perf.n,avg:Math.round(perf.sum/perf.n),min:perf.min,max:perf.max,z:perf.z,lt20:perf.lt20,lt30:perf.lt30,ge30:perf.ge30,stalls:perf.stalls,maxStallMs:perf.maxStallMs,raceCompiles:perf.raceCompiles}:e.diagnostics?.data?.perf;
  const diag=e.diagnostics?.data,activity=e.gpuActivity?.data;
- const result={v:r.build,loadColumns:e.loadTail?"ms frames heapMB liveMB texMB gpuTexMiB pipelines lazy loadPauses fenceMs ahead":undefined,loadTail:e.loadTail,jit:diag?.jit??r.jit,timing:diag?.timing??r.timing,lazyPipeline:activity?.lazy,submitIntervalsMs:activity?.intervals,fenceMs:activity?.lastFenceMs,perf:perfOut,transfer:e.transfer,texPool:e.texPool,mipDrop:e.mipDrop,copy3dFix:e.copy3dFix,colorProbe:e.colorProbe,drawProbe:e.drawProbe,largeResources:e.largeResources?.data,timelineKeys:["ms","created","destroyed","estLiveMiB","submits","pipelines","presented"],timeline:e.timeline?.data,state:r.state,started:r.started,flags:Object.keys(r.config||{}),peaks:r.peaks,firstFault:fault,startup:milestones,lastStats:e.stats,lastMemory:e.memory,keys,gpu:[gpu(e.gpuActivity),gpu(e.gpuBurst)],burst:[g.windowMs,g.windowTextures,g.windowBytes],formats:g.formats||e.gpuActivity?.data?.liveFormats,shapes:g.shapes||e.gpuActivity?.data?.liveShapes,textureUse:g.textureUse,textureStack:g.textureStack,queueGuard:(e.gpuActivity?.ms>e.gpuBurst?.ms?e.gpuActivity.data.queueGuard:g.queueGuard)??e.gpuActivity?.data?.queueGuard,freeze:e.freezeMain,lastFreeze:e.freezeMain?.data?.flagged?undefined:e.lastFreeze,worker:e.freezeWorker,actualConfig:r.actualConfig,inputs:input,inputCount:(r.inputs||[]).length,visibility:(r.events||[]).filter(x=>x.type==="visibility").slice(-6).map(x=>[x.ms,x.data]),trace:[e.nativeBegin,e.nativeEnd,e.compileBegin,e.compileEnd,e.paceBegin,e.paceEnd].filter(Boolean),drains:(r.events||[]).filter(x=>/allocation drain|binding supported|binding converted|native views avoided/.test(String(x.data))).slice(-4).map(x=>[x.ms,x.data])};
+ const result={v:r.build,loadColumns:e.loadTail?"ms frames heapMB liveMB texMB gpuTexMiB pipelines lazy loadPauses fenceMs ahead jumpKiB sinceFrameMs":undefined,loadTail:e.loadTail,jit:diag?.jit??r.jit,timing:diag?.timing??r.timing,lazyPipeline:activity?.lazy,submitIntervalsMs:activity?.intervals,fenceMs:activity?.lastFenceMs,perf:perfOut,transfer:e.transfer,texPool:e.texPool,mipDrop:e.mipDrop,copy3dFix:e.copy3dFix,colorProbe:e.colorProbe,drawProbe:e.drawProbe,largeResources:e.largeResources?.data,timelineKeys:["ms","created","destroyed","estLiveMiB","submits","pipelines","presented"],timeline:e.timeline?.data,state:r.state,started:r.started,flags:Object.keys(r.config||{}),peaks:r.peaks,firstFault:fault,startup:milestones,lastStats:e.stats,lastMemory:e.memory,keys,gpu:[gpu(e.gpuActivity),gpu(e.gpuBurst)],burst:[g.windowMs,g.windowTextures,g.windowBytes],formats:g.formats||e.gpuActivity?.data?.liveFormats,shapes:g.shapes||e.gpuActivity?.data?.liveShapes,textureUse:g.textureUse,textureStack:g.textureStack,queueGuard:(e.gpuActivity?.ms>e.gpuBurst?.ms?e.gpuActivity.data.queueGuard:g.queueGuard)??e.gpuActivity?.data?.queueGuard,freeze:e.freezeMain,lastFreeze:e.freezeMain?.data?.flagged?undefined:e.lastFreeze,worker:e.freezeWorker,actualConfig:r.actualConfig,inputs:input,inputCount:(r.inputs||[]).length,visibility:(r.events||[]).filter(x=>x.type==="visibility").slice(-6).map(x=>[x.ms,x.data]),trace:[e.nativeBegin,e.nativeEnd,e.compileBegin,e.compileEnd,e.paceBegin,e.paceEnd].filter(Boolean),drains:(r.events||[]).filter(x=>/allocation drain|binding supported|binding converted|native views avoided/.test(String(x.data))).slice(-4).map(x=>[x.ms,x.data])};
  return "PCLOG 1 "+JSON.stringify(result);
 };
 window.pcRunFail=reason=>{if(run){run.state="failed";if(!run.firstFault)run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
