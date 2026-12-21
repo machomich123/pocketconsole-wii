@@ -1,0 +1,60 @@
+import fs from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+const swizzle=fs.readFileSync(new URL("../../pc-soft-swizzle.js",import.meta.url),"utf8");
+let clock=1;
+const pauses=[];
+const ctx=vm.createContext({
+ Module:{pcSmooth:true,pcLazyShader:true,pcPacedGpu:true},
+ performance:{now:()=>clock},pcPresenter:{stats:{presented:1}},
+ setTimeout(fn,ms){if(ms!==300){pauses.push(ms);fn()}},clearTimeout(){},
+});
+vm.runInContext(swizzle,ctx);
+const fixture=vm.runInContext(`(()=>{
+ let count=0;
+ const pass={setPipeline(p){this.bound=p},setBindGroup(){},draw(){}};
+ const device={
+  queue:{onSubmittedWorkDone:async()=>{}},createShaderModule(d){return {d}},
+  createRenderPipeline(d){return {id:++count,d}},createRenderPipelineAsync(){throw Error("expected lazy pipeline")},
+  createCommandEncoder(){return {beginRenderPass(){return pass}}}
+ };
+ pcInstallSwizzle(device);
+ const shader=device.createShaderModule({code:"@group(0) @binding(0) var tex: texture_2d<f32>;"});
+ const layout={};
+ const enc=device.createCommandEncoder().beginRenderPass();
+ return {device,async draw(mask,newLayout=false){
+   const p=await device.createRenderPipelineAsync({layout:newLayout?{}:layout,vertex:{module:shader},multisample:{mask}});
+   enc.setPipeline(p);enc.draw();return pass.bound.id;
+ }};
+})()`,ctx);
+assert.equal(await fixture.draw(1),1);
+assert.equal(await fixture.draw(1),1);
+assert.equal(fixture.device.pcPipelineCost().pipelineHits,1);
+assert.equal(await fixture.draw(2),2);
+assert.equal(await fixture.draw(2,true),3);
+assert.equal(await fixture.draw(3),4);
+await fixture.draw(4);
+assert.deepEqual(pauses,[48]);
+for(let i=5;i<12;i++){
+ clock+=180;ctx.pcPresenter.stats.presented+=5;await fixture.draw(i);
+}
+assert.deepEqual(pauses,[48]);
+assert.ok(fixture.device.pcPipelineCost().isolated>=6);
+console.log("PASS identical pipeline reuse, layout and mask separation, 48 ms bursts, isolated draws");
+
+// Long-interval history is bounded and reports deltas since the preceding submit.
+const createPresenter=vm.runInContext(fs.readFileSync(new URL("../../pc-presenter.js",import.meta.url),"utf8")+"\npcCreatePresenter",ctx);
+const cost={count:0,paceMs:0};
+const device={queue:{submit(){}},pcPipelineCounters:cost,pcPipelineCost:()=>({...cost}),
+ createTexture(){return {width:1280,height:720}},createCommandEncoder(){return {copyTextureToTexture(){},finish(){}}}};
+const canvas={canvas:{width:1280,height:720},configure(){},getCurrentTexture(){return {}}};
+const presenter=createPresenter(device);
+presenter.configure(canvas,{});
+function present(){presenter.acquire(canvas,1);presenter.release(1)}
+present();
+for(let i=0;i<15;i++){clock+=125;cost.count+=3;cost.paceMs+=48;present()}
+const summary=presenter.intervals();
+assert.equal(summary.slow.length,12);
+assert.deepEqual([...summary.slow.at(-1)],[16,125,3,48]);
+assert.equal(summary.stalls,0);
+console.log("PASS slow frame history synchronized with pipeline counts and pacing");

@@ -48,6 +48,7 @@ function pcRewriteSwizzle(code, mappings) {
  return helpers.size?result+"\n"+[...helpers.values()].join("\n")+"\n":result;
 }
 function pcInstallSwizzle(device){
+ if(Module.pcShaderTitle && typeof pcOpenShaderStore==="function")pcOpenShaderStore(device,Module.pcShaderTitle);
  const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
  let variants=0,rewrites=0,lastReport=0;
  const log=msg=>Module["print"]?.("[PCGPU] software swizzle "+msg);
@@ -127,6 +128,7 @@ function pcInstallSwizzle(device){
  const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
  let deferred=0,compiled=0,compiling=0;
  const cost={count:0,createMs:0,maxCreateMs:0,pauses:0,paceMs:0,maxPaceMs:0};
+ device.pcPipelineCounters=cost;
  device.pcPipelineCost=()=>({...cost,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
@@ -144,11 +146,16 @@ function pcInstallSwizzle(device){
  }
  if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,compiledAtLastPace=0,paceTail=Promise.resolve(),paceCount=0;
- let paceFrame=-1,frameStartCompiled=0;
+ let paceFrame=-1,frameStartCompiled=0,lastCompileAt=0,lastCompileFrame=0;
  function pace(){
   if(!paced)return Promise.resolve();
   const job=paceTail.then(async()=>{
    const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
+   const presented=typeof pcPresenter==="undefined"?0:pcPresenter?.stats?.presented||0;
+   if(Module.pcSmooth && compiled>compiledAtLastPace && compiled-compiledAtLastPace<4 && now-lastCompileAt>=100 && presented-lastCompileFrame>=2){
+    cost.isolated=(cost.isolated||0)+compiled-compiledAtLastPace;
+    compiledAtLastPace=compiled;
+   }
    const compiledBurst=compiled-compiledAtLastPace;
    // Limit native pipeline bursts during a long frame, without pacing isolated draws.
    const frame=typeof pcPresenter==="undefined"?null:pcPresenter?.stats?.presented;
@@ -176,7 +183,29 @@ function pcInstallSwizzle(device){
  }
  const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
  const canDefer=desc=>lazy&&!serial&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
+ // WebGPU objects never cross device or session boundaries. Reuse identical
+ // deferred descriptors only with the same explicit layout and shader objects.
+ const ids=new WeakMap(),recent=new Map();
+ let nextId=0;
+ function pipelineKey(desc){
+  if(!Module.pcSmooth||typeof WeakRef!=="function"||!desc.layout||desc.layout==="auto")return;
+  function id(obj){if(!ids.has(obj))ids.set(obj,++nextId);return ids.get(obj);}
+  try{
+   const key=JSON.stringify({...desc,layout:id(desc.layout),
+    vertex:{...desc.vertex,module:id(desc.vertex.module)},
+    fragment:desc.fragment?{...desc.fragment,module:id(desc.fragment.module)}:undefined},
+    (_,v)=>{
+     if(typeof v==="number"&&!Number.isFinite(v))throw Error();
+     if(v && typeof v==="object"&&!Array.isArray(v)&&Object.getPrototypeOf(v)!==Object.prototype)throw Error();
+     return v;
+    });
+   return key.length<=8192?key:undefined;
+  }catch{return;}
+ }
  function compile(desc){
+  const key=pipelineKey(desc);
+  const cached=key&&recent.get(key)?.deref();
+  if(cached){cost.pipelineHits=(cost.pipelineHits||0)+1;return cached;}
   const id=++compiling;
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
@@ -184,6 +213,12 @@ function pcInstallSwizzle(device){
   const before=globalThis.performance?.now()??0;
   const p=pipelineCreate(nativeDesc(desc));compiled++;
   const elapsed=(globalThis.performance?.now()??0)-before;
+  if(key){
+   recent.set(key,new WeakRef(p));
+   if(recent.size>128)recent.delete(recent.keys().next().value);
+  }
+  lastCompileAt=before+elapsed;
+  lastCompileFrame=typeof pcPresenter==="undefined"?0:pcPresenter?.stats?.presented||0;
   cost.count++;cost.createMs+=elapsed;
   cost.maxCreateMs=Math.max(cost.maxCreateMs,Math.round(elapsed));
   if(trace)log("native end "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
@@ -222,7 +257,13 @@ function pcInstallSwizzle(device){
   key=[...map].filter(([k])=>info.keys.has(k)).sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
   if(!key)return mod;
   if(info.variants.has(key))return info.variants.get(key);
-  const code=pcRewriteSwizzle(info.desc.code,map);
+  // Persist the exact WGSL variant used by this pipeline, never Metal binaries.
+  const store=typeof pcShaderStore==="undefined"?null:pcShaderStore;
+  const input=store && info.desc.code.length<200000 ? new TextEncoder().encode("swizzle1:"+key+"\\n"+info.desc.code):null;
+  const reuse=input && store.find(input,3);
+  const code=reuse?new TextDecoder().decode(reuse):pcRewriteSwizzle(info.desc.code,map);
+  if(reuse)cost.variantHits=(cost.variantHits||0)+1;
+  if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
   if(code===info.desc.code)return mod;
   const variant=makeShader({...info.desc,code});
   if(info.variants.size>=8)info.variants.delete(info.variants.keys().next().value);

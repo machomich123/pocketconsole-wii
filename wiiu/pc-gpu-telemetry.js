@@ -42,6 +42,7 @@ function pcGpuTelemetry(device){
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
   lastSnapshot=snapshot();
   if(device.pcPipelineCost)lastSnapshot.lazy=device.pcPipelineCost();
+  if(device.pcShaderStats)lastSnapshot.shaderCache=device.pcShaderStats();
   if(typeof pcPresenter!=="undefined")lastSnapshot.intervals=pcPresenter?.intervals?.();
   emit("gpuActivity",lastSnapshot);
   if(!pending){pending=true;const start=fenceStart=performance.now();const ft=typeof pcFreezeTrack!=="undefined"?pcFreezeTrack:null,fp=ft?.fenceBegin();device.queue.onSubmittedWorkDone().then(()=>{counters.lastFenceMs=Math.round(performance.now()-start);if(fp)ft.fenceEnd(fp,true);},()=>{if(fp)ft.fenceEnd(fp,false);}).finally(()=>{pending=false});}

@@ -6,6 +6,8 @@ function pcCreatePresenter(device) {
   // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
   const bins=new Uint32Array(1101);
   let previous=0, count=0, stalls=0, worst=0;
+  const slow=[];
+  let lastLazy=0,lastPace=0;
   function intervals(){
     let n=0,p95=null,p99=null;
     for(let i=0;count && i<bins.length;i++){
@@ -14,7 +16,8 @@ function pcCreatePresenter(device) {
       if(n>=count*.95 && p95===null)p95=ms;
       if(n>=count*.99){p99=ms;break;}
     }
-    return {count,p95,p99,stalls,maxStallMs:worst};
+    return {count,p95,p99,stalls,maxStallMs:worst,
+      slowColumns:"presented gapMs lazyDelta paceMs",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
@@ -56,6 +59,14 @@ function pcCreatePresenter(device) {
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
         count++;
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
+        if(gap>=100){
+          const cost=device.pcPipelineCost?.();
+          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace]);
+          if(slow.length>12)slow.shift();
+        }
+      }
+      if(device.pcPipelineCounters){
+        lastLazy=device.pcPipelineCounters.count;lastPace=Math.round(device.pcPipelineCounters.paceMs);
       }
       previous=now;
     } catch (error) { stats.errors++; throw error; }

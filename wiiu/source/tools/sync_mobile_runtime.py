@@ -9,6 +9,7 @@ import re
 import subprocess
 
 SHIM_FILES = [
+    "pc-shader-store.js",
     "pc-presenter.js",
     "pc-retirement-queue.js",
     "pc-gpu-telemetry.js",
@@ -24,6 +25,8 @@ SHIM_FILES = [
 ]
 
 ALL_WORKER_FLAGS = [
+    ("pcShaderTitle", "Module[\"pcShaderTitle\"]||null"),
+    ("pcSmooth", "!!Module[\"pcSmooth\"]"),
     ("pcGpuTrace", "!!Module[\"pcGpuTrace\"]"),
     ("pcAlignmentTest", "!!Module[\"pcAlignmentTest\"]"),
     ("pcReplayProfile", "Module[\"pcReplayProfile\"]||null"),
@@ -89,6 +92,16 @@ def main():
         src = (wiiu / fn).read_text(encoding="utf-8").strip()
         parts.append(f"\n/* {fn} */\n{src}\n")
     s = s[:i0] + "".join(parts) + "\n" + s[i1:]
+
+    # Keep the synchronous WASM ABI. Only consult the local store when ready.
+    import hashlib
+    naga = (wiiu/"build"/"naga_shim.wasm").read_bytes()
+    assert "pc-wgsl1-"+hashlib.sha256(naga).hexdigest()[:16] in s, "Update Naga cache namespace"
+    marker = "function wgr_naga_translate(src,len,stage,isError){"
+    if "function pcTranslateUncached(" not in s:
+        assert s.count(marker)==1
+        s=s.replace(marker,marker+"return pcTranslateShader(src,len,stage,isError)}function pcTranslateUncached(src,len,stage,isError){")
+    assert s.count("function pcTranslateUncached(")==1 and marker+"return pcTranslateShader" in s
 
     # 2. Honor Module.pcPoolSize in PThread.initMainThread()
     s, n = re.subn(

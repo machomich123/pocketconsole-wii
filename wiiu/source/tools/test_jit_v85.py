@@ -26,10 +26,12 @@ def run(browser, profile, case, limits, expected):
             js = path.read_text(encoding="utf8")
             js = js.replace("forceInterpreter:true","forceInterpreter:false")
             js = js.replace("Play pressed: 66 kB homebrew","Play pressed")
+            if profile=="smooth":
+                js = js.replace('name:"PocketConsole controller test"', 'name:"PocketConsole controller test",titleId:"00050000abcdef89"')
             # The demo has no Latte pipeline load. Exercise the same real
             # stability gate with the zero-pipeline homebrew threshold.
-            if profile=="safe" and case not in ("waiting","nojit"):
-                js = js.replace('preset==="safe" ? 200 : null','preset==="safe" ? 0 : null')
+            if profile in ("safe","smooth") and case not in ("waiting","nojit"):
+                js = js.replace('(smooth||preset==="safe") ? 200 : null','(smooth||preset==="safe") ? 0 : null')
             if case == "modules":
                 js = js.replace("[12,768,128]", "[1,5120,8]")
             if case == "bytes":
@@ -38,7 +40,7 @@ def run(browser, profile, case, limits, expected):
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=88"+("&nojit" if case=="nojit" else ""))
+    page.goto(BASE+"?profile="+profile+"&v=89"+("&nojit" if case=="nojit" else ""))
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     # Sample both safe profiles after 90 emulated frames for a heap comparison.
@@ -52,9 +54,11 @@ def run(browser, profile, case, limits, expected):
     print("workers",case,len(page.workers),flush=True)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "88" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "89" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
     assert not jit["failed"], jit
+    if profile=="smooth":
+        assert packet["shaderCache"]["state"]=="ready",packet.get("shaderCache")
     if case=="waiting":
         assert jit["gate"]["phase"]=="waiting" and jit["gate"]["threshold"]==200
         assert jit["modules"]==jit["jumpPages"]==jit["funcs"]==0
@@ -91,6 +95,8 @@ def run(browser, profile, case, limits, expected):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=["--enable-unsafe-webgpu","--use-angle=swiftshader"])
+        run(browser,"smooth","waiting",None,None)
+        run(browser,"smooth","normal",[12,786432,128],"open")
         run(browser,"safe","waiting",None,None)
         active=run(browser,"safe","normal",[12,786432,128],"open")
         disabled=run(browser,"safe","nojit",None,None)
