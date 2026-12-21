@@ -126,6 +126,8 @@ function pcInstallSwizzle(device){
  const pipelineCreate=device.createRenderPipeline.bind(device);
  const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
  let deferred=0,compiled=0,compiling=0;
+ const cost={count:0,createMs:0,maxCreateMs:0,pauses:0,paceMs:0,maxPaceMs:0};
+ device.pcPipelineCost=()=>({...cost,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
@@ -158,6 +160,8 @@ function pcInstallSwizzle(device){
     const breather=compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
+    cost.pauses++;cost.paceMs+=windowAt-start;
+    cost.maxPaceMs=Math.max(cost.maxPaceMs,Math.round(windowAt-start));
     if(n<=10||n%5===0)log("pace end "+n+" ms="+Math.round(performance.now()-start));
    }
    windowCount++;
@@ -171,7 +175,11 @@ function pcInstallSwizzle(device){
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
   if(trace)log("native begin "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
+  const before=globalThis.performance?.now()??0;
   const p=pipelineCreate(nativeDesc(desc));compiled++;
+  const elapsed=(globalThis.performance?.now()??0)-before;
+  cost.count++;cost.createMs+=elapsed;
+  cost.maxCreateMs=Math.max(cost.maxCreateMs,Math.round(elapsed));
   if(trace)log("native end "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
   if(id<=5||id%10===0)log("compile end "+id+" deferred="+deferred+" compiled="+compiled);
   return p;

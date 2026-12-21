@@ -21,6 +21,19 @@ function pcEffectiveLimit(key, val, replay, mobile) {
 function pcCreatePresenter(device) {
   const contexts = new WeakMap(), frames = new Map();
   const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0 };
+  // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
+  const bins=new Uint32Array(1101);
+  let previous=0, count=0, stalls=0, worst=0;
+  function intervals(){
+    let n=0,p95=null,p99=null;
+    for(let i=0;count && i<bins.length;i++){
+      n+=bins[i];
+      const ms=i<=1000?i:1000+(i-1000)*100;
+      if(n>=count*.95 && p95===null)p95=ms;
+      if(n>=count*.99){p99=ms;break;}
+    }
+    return {count,p95,p99,stalls,maxStallMs:worst};
+  }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
     const old = contexts.get(ctx);
@@ -55,6 +68,14 @@ function pcCreatePresenter(device) {
         {width:tex.width,height:tex.height,depthOrArrayLayers:1});
       device.queue.submit([enc.finish()]);
       stats.presented++;
+      const now=globalThis.performance?.now()??0;
+      if(previous){
+        const gap=Math.round(now-previous);
+        bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
+        count++;
+        if(gap>=250){stalls++;worst=Math.max(worst,gap);}
+      }
+      previous=now;
     } catch (error) { stats.errors++; throw error; }
   }
   function close(ctx) {
@@ -62,7 +83,7 @@ function pcCreatePresenter(device) {
     if (state) state.current = false;
     contexts.delete(ctx);
   }
-  return {configure,acquire,release,close,stats};
+  return {configure,acquire,release,close,stats,intervals};
 }
 
 /* pc-retirement-queue.js */
@@ -159,7 +180,10 @@ function pcGpuTelemetry(device){
   if(trace&&k==="rg11b10ufloat"&&(z.width??z[0])<=32&&(z.height??z[1])<=32){small.set(resource,{});textureUse.created++;if(textureStack===null){textureStack=String(new Error().stack||"").split("\n").filter(x=>x.includes("wasm-function")).slice(0,8).map(x=>x.match(/wasm-function\[\d+\](?::0x[0-9a-f]+)?/i)?.[0]).filter(Boolean);}}if(trace){shapes.set(shape,(shapes.get(shape)||0)+1);}const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);const lf=liveFormats.get(k)||[0,0];lf[0]++;lf[1]+=n;liveFormats.set(k,lf);const ls=liveShapes.get(shape)||[0,0];ls[0]++;ls[1]+=n;liveShapes.set(shape,ls);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;lf[0]=Math.max(0,lf[0]-1);lf[1]=Math.max(0,lf[1]-n);ls[0]=Math.max(0,ls[0]-1);ls[1]=Math.max(0,ls[1]-n);const v=small.get(resource);if(v){textureUse.destroyed++;if(!v.copySource&&!v.copyDest&&!v.uploads&&!v.viewCalls)textureUse.destroyedNoUse++;if((v.copySource||v.copyDest)&&!v.uploads&&!v.viewCalls)textureUse.destroyedCopyOnly++;}}});wrap(resource,"createView",()=>{counters.viewsCreated++;track(resource,"viewCalls");});if(counters.texturesCreated%32===0)burst();},large("texture"));
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
  wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
-  lastSnapshot=snapshot();emit("gpuActivity",lastSnapshot);
+  lastSnapshot=snapshot();
+  if(device.pcPipelineCost)lastSnapshot.lazy=device.pcPipelineCost();
+  if(typeof pcPresenter!=="undefined")lastSnapshot.intervals=pcPresenter?.intervals?.();
+  emit("gpuActivity",lastSnapshot);
   if(!pending){pending=true;const start=fenceStart=performance.now();const ft=typeof pcFreezeTrack!=="undefined"?pcFreezeTrack:null,fp=ft?.fenceBegin();device.queue.onSubmittedWorkDone().then(()=>{counters.lastFenceMs=Math.round(performance.now()-start);if(fp)ft.fenceEnd(fp,true);},()=>{if(fp)ft.fenceEnd(fp,false);}).finally(()=>{pending=false});}
  });
  device.lost.then(info=>{stopped=true;emit("gpuActivity",snapshot());Module["printErr"]?.("[WebGPU] device lost: "+info.reason+" "+String(info.message||"").slice(0,200));}).catch(()=>{});
@@ -855,6 +879,8 @@ function pcInstallSwizzle(device){
  const pipelineCreate=device.createRenderPipeline.bind(device);
  const keysFor=desc=>new Set([...(modules.get(desc.vertex.module)?.keys||[]),...(modules.get(desc.fragment?.module)?.keys||[])]);
  let deferred=0,compiled=0,compiling=0;
+ const cost={count:0,createMs:0,maxCreateMs:0,pauses:0,paceMs:0,maxPaceMs:0};
+ device.pcPipelineCost=()=>({...cost,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
@@ -887,6 +913,8 @@ function pcInstallSwizzle(device){
     const breather=compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
+    cost.pauses++;cost.paceMs+=windowAt-start;
+    cost.maxPaceMs=Math.max(cost.maxPaceMs,Math.round(windowAt-start));
     if(n<=10||n%5===0)log("pace end "+n+" ms="+Math.round(performance.now()-start));
    }
    windowCount++;
@@ -900,7 +928,11 @@ function pcInstallSwizzle(device){
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
   if(trace)log("native begin "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
+  const before=globalThis.performance?.now()??0;
   const p=pipelineCreate(nativeDesc(desc));compiled++;
+  const elapsed=(globalThis.performance?.now()??0)-before;
+  cost.count++;cost.createMs+=elapsed;
+  cost.maxCreateMs=Math.max(cost.maxCreateMs,Math.round(elapsed));
   if(trace)log("native end "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
   if(id<=5||id%10===0)log("compile end "+id+" deferred="+deferred+" compiled="+compiled);
   return p;

@@ -31,3 +31,4 @@ assert.equal(drawn,4);
 assert.ok(logs.some(s=>s.includes("compile begin 1")));
 assert.ok(logs.some(s=>s.includes("compile end 1")));
 console.log("PASS deferred pipeline builds only actual swizzle variant, identity fallback, cached reuse");
+assert.equal(device.pcPipelineCost().count,2);

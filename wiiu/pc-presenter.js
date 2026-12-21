@@ -3,6 +3,19 @@
 function pcCreatePresenter(device) {
   const contexts = new WeakMap(), frames = new Map();
   const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0 };
+  // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
+  const bins=new Uint32Array(1101);
+  let previous=0, count=0, stalls=0, worst=0;
+  function intervals(){
+    let n=0,p95=null,p99=null;
+    for(let i=0;count && i<bins.length;i++){
+      n+=bins[i];
+      const ms=i<=1000?i:1000+(i-1000)*100;
+      if(n>=count*.95 && p95===null)p95=ms;
+      if(n>=count*.99){p99=ms;break;}
+    }
+    return {count,p95,p99,stalls,maxStallMs:worst};
+  }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
     const old = contexts.get(ctx);
@@ -37,6 +50,14 @@ function pcCreatePresenter(device) {
         {width:tex.width,height:tex.height,depthOrArrayLayers:1});
       device.queue.submit([enc.finish()]);
       stats.presented++;
+      const now=globalThis.performance?.now()??0;
+      if(previous){
+        const gap=Math.round(now-previous);
+        bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
+        count++;
+        if(gap>=250){stalls++;worst=Math.max(worst,gap);}
+      }
+      previous=now;
     } catch (error) { stats.errors++; throw error; }
   }
   function close(ctx) {
@@ -44,5 +65,5 @@ function pcCreatePresenter(device) {
     if (state) state.current = false;
     contexts.delete(ctx);
   }
-  return {configure,acquire,release,close,stats};
+  return {configure,acquire,release,close,stats,intervals};
 }

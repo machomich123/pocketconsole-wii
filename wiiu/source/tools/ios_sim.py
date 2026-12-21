@@ -115,6 +115,11 @@ def parse_wasm_memory_mib(wasm_bytes):
 
 
 def detect_wasm_buffer_cache_mib(wasm_bytes):
+    from mobile_cache_release import cache_sites
+    try:
+        return cache_sites(wasm_bytes)[0]
+    except ValueError:
+        pass  # Legacy builds have different instruction layouts.
     patterns = [
         (128, bytes.fromhex("41 80 80 80 c0 00")),
         (64, bytes.fromhex("41 80 80 80 a0 00")),

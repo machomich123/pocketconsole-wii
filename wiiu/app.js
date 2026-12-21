@@ -650,6 +650,10 @@ document.addEventListener("visibilitychange", syncWakeLock);
 
 const pcGpuErrors=new Set();
 function handleOutput(line) {
+  if (typeof line==="string" && (line.startsWith("[Cemu]") || line.startsWith("[WebGPU]"))) {
+    window.pcRunTiming?.(line);
+    if(line.startsWith("[Cemu] jit budget:")) return;
+  }
   if(line.startsWith("[PCPROFILE] ")){
     try{const x=JSON.parse(line.slice(12));window.pcRunGpu?.(x.kind,x.profile);}catch{}
     return;
@@ -1063,7 +1067,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=84":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=85":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1099,9 +1103,11 @@ async function startEmulator(path, gameUrl, info = {}) {
     }, 60000);
   }
 
+  const preset = query.get("profile");
+  const jitCaps = preset==="safe" ? [100,5120,8] : preset==="medium" ? [180,9216,4] : [150,7168,16];
   const noJit = !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
   window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1145,7 +1151,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm":"cemu_web-1792m.wasm"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=85":"cemu_web-1792m.wasm?v=85"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
@@ -1159,6 +1165,9 @@ async function startEmulator(path, gameUrl, info = {}) {
         m.ENV.CEMU_WEB_PAD_CANVAS = "1";
       }
       if (noJit) m.ENV.CEMU_NOJIT = "1";
+      else if(query.has("mem1792")) {
+        ["MODULES","KB","HOT"].forEach((key,i)=>{m.ENV["CEMU_JIT_"+key]=String(jitCaps[i]);});
+      }
       m.ENV.CEMU_WEB_CONTROLLERS = ctrlListEnv;
       m.ENV.CEMU_WEB_CONSOLE_LANG = String(+settings.consoleLang ?? 1);
       m.ENV.CEMU_WEB_CPU_MODE = String(+settings.cpuMode ?? 4);

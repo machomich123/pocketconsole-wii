@@ -1,31 +1,44 @@
-"""Reproducibly patch the audited 3 Latte_ThreadEntry buffer-cache constants in the
-zero-overlap 1,648 MiB segment-table WASM (wiiu/build/cemu_web-1792m.wasm):
-  - 0x441b31: inlined VHeap constructor m_totalSize
-  - 0x441b78: initial free block size
-  - 0x441bd5: g_renderer->bufferCache_init(size) argument
-
-Replaces 128 MiB (41 80 80 80 c0 00) with:
-  - 32 MiB (41 80 80 80 90 00) -> wiiu/build/cemu_web-1792m.wasm (-96 MiB GPU RAM)
-  - 16 MiB (41 80 80 80 88 00) -> wiiu/build/cemu_web-1792m-microcache.wasm (-112 MiB GPU RAM)
+"""Locate the three Latte buffer-cache constants by instruction context and spacing.
+Support padded and minimal signed LEB encodings, preserving instruction length.
 """
 from pathlib import Path
 import hashlib
 import subprocess
-import sys
+import re
 
-BASE_SHA256 = "258661673772"
-OFFSETS = (0x441b31, 0x441b78, 0x441bd5)
 OLD_128M = bytes.fromhex("41 80 80 80 c0 00")
 NEW_32M = bytes.fromhex("41 80 80 80 90 00")
 NEW_16M = bytes.fromhex("41 80 80 80 88 00")
 
+def cache_sites(data):
+    matches = []
+    for mib, token in [(128,OLD_128M),(32,NEW_32M),(16,NEW_16M),
+                       (32,bytes.fromhex("4180808010")),(16,bytes.fromhex("4180808008"))]:
+        n = len(token)
+        for match in re.finditer(re.escape(token + bytes.fromhex("36029c01")), data):
+            a = match.start()
+            b = a + n + 65
+            c = b + n + 87
+            if (data.startswith(token + bytes.fromhex("360214"), b)
+                    and data.startswith(token + bytes.fromhex("2000280200"), c)):
+                matches.append((mib, n, (a,b,c)))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one audited Latte cache triple, got {matches}")
+    return matches[0]
+
+
 def patch_bytes(src_bytes: bytes, target_const: bytes) -> bytes:
+    _, width, sites = cache_sites(src_bytes)
+    target = {NEW_16M:16, NEW_32M:32}[target_const]
+    if width == 5:
+        target_const = bytes.fromhex("41808080") + bytes([target//2])
     data = bytearray(src_bytes)
-    for off in OFFSETS:
-        cur = bytes(data[off:off + 6])
-        assert cur in (OLD_128M, NEW_32M, NEW_16M), f"Unexpected bytes at {hex(off)}: {cur.hex()}"
-        data[off:off + 6] = target_const
+    for off in sites:
+        data[off:off+width] = target_const
+    if cache_sites(data) != (target,width,sites):
+        raise ValueError("Invalid cache patch")
     return bytes(data)
+
 
 def validate_wasm(path: Path):
     code = f"const fs=require('fs');const ok=WebAssembly.validate(fs.readFileSync({str(path)!r}));if(!ok)process.exit(1);console.log('WebAssembly.validate OK:', {path.name!r});"
