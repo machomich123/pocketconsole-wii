@@ -144,12 +144,18 @@ function pcInstallSwizzle(device){
  }
  if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,compiledAtLastPace=0,paceTail=Promise.resolve(),paceCount=0;
+ let paceFrame=-1,frameStartCompiled=0;
  function pace(){
   if(!paced)return Promise.resolve();
   const job=paceTail.then(async()=>{
    const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
    const compiledBurst=compiled-compiledAtLastPace;
-   if(windowCount>=6||compiledBurst>=4){
+   // Limit native pipeline bursts during a long frame, without pacing isolated draws.
+   const frame=typeof pcPresenter==="undefined"?null:pcPresenter?.stats?.presented;
+   if(frame!==paceFrame){paceFrame=frame;frameStartCompiled=compiled;}
+   const loading=Module.pcLoadPace && frame!=null && compiled-frameStartCompiled>=2 && compiledBurst>=2;
+   if(windowCount>=6||compiledBurst>=4||loading){
+    if(loading)cost.loadPauses=(cost.loadPauses||0)+1;
     const n=++paceCount,start=performance.now();
     compiledAtLastPace=compiled;
     if(n<=10||n%5===0)log("pace begin "+n+" compiled="+compiled+" burst="+compiledBurst);
@@ -157,7 +163,7 @@ function pcInstallSwizzle(device){
     // WebKit GPUProcess & MTLCompilerService drain autoreleasepool / transient LLVM compiler RAM.
     let timer;
     try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise(r=>timer=setTimeout(r,300))]);}finally{clearTimeout(timer);}
-    const breather=compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
+    const breather=loading?48:compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
     cost.pauses++;cost.paceMs+=windowAt-start;

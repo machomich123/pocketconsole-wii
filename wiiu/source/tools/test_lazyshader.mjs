@@ -12,7 +12,11 @@ const device={
  createRenderPipelineAsync(d){return Promise.resolve(this.createRenderPipeline(d))},
  createCommandEncoder(){return{beginRenderPass(){return pass}}}
 };
-const ctx=vm.createContext({Module:{pcLazyShader:true,print:s=>logs.push(s)},console});
+const pauses=[];
+device.queue={onSubmittedWorkDone:async()=>{}};
+const ctx=vm.createContext({pcPresenter:{stats:{presented:4958}},performance:{now:()=>5},
+ setTimeout:(f,ms)=>{if(ms!==300){pauses.push(ms);f();}},clearTimeout(){},
+ Module:{pcLazyShader:true,pcPacedGpu:true,pcLoadPace:true,print:s=>logs.push(s)},console});
 vm.runInContext(src,ctx);ctx.pcInstallSwizzle(device);
 const shader=device.createShaderModule({code:"@group(1) @binding(2) var tex: texture_2d<f32>; fn f(){let p=textureSample(tex,s,vec2<f32>(0.0));}"});
 const pipeline=await device.createRenderPipelineAsync({layout:{},vertex:{module:shader}});
@@ -32,3 +36,8 @@ assert.ok(logs.some(s=>s.includes("compile begin 1")));
 assert.ok(logs.some(s=>s.includes("compile end 1")));
 console.log("PASS deferred pipeline builds only actual swizzle variant, identity fallback, cached reuse");
 assert.equal(device.pcPipelineCost().count,2);
+
+await device.createRenderPipelineAsync({layout:{},vertex:{module:shader}});
+assert.deepEqual(pauses,[48]);
+assert.equal(device.pcPipelineCost().loadPauses,1);
+console.log("PASS V86 long-frame pipeline pressure keeps 48 ms breather");

@@ -27,22 +27,27 @@ def run(browser, profile, case, limits, expected):
             js = js.replace("forceInterpreter:true","forceInterpreter:false")
             js = js.replace("Play pressed: 66 kB homebrew","Play pressed")
             if case == "modules":
-                js = js.replace("[100,5120,8]", "[1,5120,8]")
+                js = js.replace("[12,768,128]", "[1,5120,8]")
             if case == "bytes":
-                js = js.replace("[100,5120,8]", "[100,1,8]")
+                js = js.replace("[12,768,128]", "[100,1,8]")
             return route.fulfill(body=js, content_type="application/javascript", headers=headers)
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=85")
+    page.goto(BASE+"?profile="+profile+"&v=86")
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     page.wait_for_function("window.cemuStats?.frames > 12 && JSON.parse(pcShortReport().slice(8)).submitIntervalsMs?.count > 5",timeout=90000)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "85" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "86" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
-    assert jit["cap"] == expected and not jit["failed"], jit
+    assert not jit["failed"], jit
+    # Batch sizes depend on worker scheduling. A normal run can exhaust slots first.
+    if case == "normal" and jit["cap"] == "modules":
+        assert jit["modules"] == limits[0]
+    else:
+        assert jit["cap"] == expected, jit
     assert [jit["limits"][k] for k in ("modules","bytes","hot")] == limits
     assert jit["modules"] <= limits[0] and jit["kb"]*1024 <= limits[1]
     if case == "bytes":
@@ -57,6 +62,6 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(args=["--enable-unsafe-webgpu","--use-angle=swiftshader"])
         run(browser,"safe","modules",[1,5242880,8],"modules")
         run(browser,"safe","bytes",[100,1024,8],"bytes")
-        run(browser,"safe","normal",[100,5242880,8],"open")
+        run(browser,"safe","normal",[12,786432,128],"open")
         run(browser,"medium","normal",[180,9437184,4],"open")
         browser.close()

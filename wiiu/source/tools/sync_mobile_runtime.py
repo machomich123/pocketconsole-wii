@@ -31,6 +31,7 @@ ALL_WORKER_FLAGS = [
     ("pcSoftSwizzle", "!!Module[\"pcSoftSwizzle\"]"),
     ("pcLowMem", "!!Module[\"pcLowMem\"]"),
     ("pcLazyShader", "!!Module[\"pcLazyShader\"]"),
+    ("pcLoadPace", "!!Module[\"pcLoadPace\"]"),
     ("pcPacedGpu", "!!Module[\"pcPacedGpu\"]"),
     ("pcLeanShaders", "!!Module[\"pcLeanShaders\"]"),
     ("pcShaderTrace", "!!Module[\"pcShaderTrace\"]"),
