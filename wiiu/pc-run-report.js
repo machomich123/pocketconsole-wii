@@ -38,7 +38,7 @@ function freezeSample(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"87",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"88",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -61,7 +61,17 @@ window.pcRunTiming=line=>{
  if(!run)return;
  const d=run.timing??={};
  let m;
- if((m=line.match(/jit budget: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)(?: pages: (\d+))?/))){
+ if((m=line.match(/jit gate: (\d+) (\d+) (\d+) (\d+)/))){
+   const [,phase,pipelines,threshold,stable]=m.map(Number);
+   const gate=run.gate??={};
+   Object.assign(gate,{phase:["off","waiting","active"][phase],pipelines,threshold,stable});
+   if(phase===2 && gate.activeMs==null){
+     gate.activeMs=Math.round(performance.now()-base);
+     gate.frame=freezeLastFrame;
+     gate.heapMB=run.currentHeap;
+   }
+   run.jit={...run.jit,gate};
+ }else if((m=line.match(/jit budget: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)(?: pages: (\d+))?/))){
    const [,modules,bytes,hot,reason,rejected,us,pages]=m.map(Number);
    // The wasm32 root has 65,536 four-byte pointers. Page payload excludes allocator overhead.
    const table=Number.isFinite(pages)?{jumpPages:pages,jumpKiB:pages*4+(run.actualConfig?.jit?256:0)}:{};
@@ -79,6 +89,13 @@ window.pcRunTiming=line=>{
    checkpoint("diagnostics",{jit:run.jit,timing:d,perf:perf.n?{...perf,avg:Math.round(perf.sum/perf.n)}:undefined});
  }else if((m=line.match(/frames\/s: (\d+).*guest MHz: ([\d.]+)/))){
    d.fps=+m[1];d.mhz=+m[2];
+   if(run.gate?.phase==="active" && run.gate.threshold && run.jit?.funcs>0){
+     const a=d.afterJit??={seconds:0,frames:0,below30:0,zero:0};
+     a.frames+=d.fps;a.seconds++;
+     if(d.fps<30)a.below30++;
+     if(!d.fps)a.zero++;
+     a.avg=Math.round(10*a.frames/a.seconds)/10;
+   }
  }else if(line.startsWith("[Cemu] guest thread busy ms/s:")){
    const busy=Array.from(line.matchAll(/=(\d+)/g),x=>+x[1]);
    d.cpuTop8Ms=busy.reduce((a,b)=>a+b,0);

@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,"87");assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,"88");assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,155.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));
@@ -19,7 +19,7 @@ assert.ok(!j.current.events.some(e=>String(e.data).includes("profiler spam")));
 assert.ok(el("#pcReportStatus").textContent.includes("Report copied"));assert.ok(copied.length<5000);
 console.log("PASS clipboard full report, peak memory, GPU activity, original config, first fault, startup retention, filtered repetitive profiling");
 
-const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"87");
+const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"88");
 
 ctx.location.search="?freezeinspect";ctx.pcRunStart();ctx.pcFreezeShared=new SharedArrayBuffer(64);const a=new Int32Array(ctx.pcFreezeShared);a[11]=1;a[4]=Date.now()|0;a[5]=42;a[6]=(Date.now()-9000)|0;
 ctx.pcRunStats({frames:100,fps:60,draws:2000});time+=10000;ctx.pcRunStats({frames:100,fps:0,draws:2000});ctx.pcFreezeCore('[WebGPU] readback forced 1 wait 9000 ms/s');ctx.pcRunGpu('freezeWorker',{pending:[{id:42,kind:'mapAsync'}]});timers[0]();let packet=JSON.parse(ctx.pcShortReport().slice(8));assert.equal(packet.freeze.data.flagged,true);assert.equal(packet.freeze.data.worker.waitId,42);assert.equal(packet.worker.data.pending[0].kind,'mapAsync');assert.equal(el('#pcFreezeStatus').hidden,false);
@@ -77,3 +77,34 @@ assert.equal(afterCrash.loadTail.length,12);
 assert.equal(afterCrash.loadTail.at(-1)[6],174);
 assert.equal(afterCrash.loadTail.at(-1)[10],3);
 console.log("PASS V86 crash recovery uses latest memory and bounded GPU history");
+
+// V88: loading/menu samples must not inflate the post-JIT frame rate.
+ctx.pcRunStart();
+ctx.pcRunConfig({jit:true});
+function tick(frames,fps,gate,funcs){
+ time+=1000;
+ ctx.pcRunStats({frames,fps});
+ ctx.pcRunTiming(`[Cemu] frames/s: ${fps}  total frames: ${frames}  draws: 6000  guest MHz: 110.0`);
+ ctx.pcRunTiming("[Cemu] jit gate: "+gate);
+ ctx.pcRunTiming("[Cemu] jit budget: 12 786432 128 0 0 0 pages: "+(funcs?5:0));
+ ctx.pcRunTiming(`[Cemu] jit funcs: ${funcs} in ${funcs?1:0} modules (0 KB, 0 failed)  enters/s: 0  calls/s: 0`);
+ return JSON.parse(ctx.pcShortReport().slice(8));
+}
+tick(12253,60,"1 149 200 0",0);
+const load=tick(12367,0,"1 236 200 0",0);
+assert.equal(load.jit.gate.phase,"waiting");
+assert.equal(load.jit.jumpPages,0);
+assert.equal(load.timing.afterJit,undefined);
+tick(12391,24,"1 241 200 1",0);
+tick(12416,25,"1 247 200 2",0);
+const activation=tick(12442,26,"2 251 200 3",0);
+assert.equal(activation.jit.gate.frame,12442);
+tick(12470,28,"2 261 200 3",3);
+tick(12510,40,"2 269 200 3",5);
+const active=tick(12540,30,"2 275 200 3",8);
+assert.equal(active.jit.gate.activeMs,activation.jit.gate.activeMs);
+assert.equal(active.timing.afterJit.avg,35);
+assert.equal(active.timing.afterJit.seconds,2);
+assert.equal(active.jit.gate.phase,"active");
+assert.equal(JSON.parse(store.get("pc.wiiu.emergency.v1")).diagnostics.data.jit.gate.frame,12442);
+console.log("PASS V88 gate history, activation, and post-JIT FPS exclude menu and loading");

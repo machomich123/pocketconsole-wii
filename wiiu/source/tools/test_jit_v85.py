@@ -26,6 +26,10 @@ def run(browser, profile, case, limits, expected):
             js = path.read_text(encoding="utf8")
             js = js.replace("forceInterpreter:true","forceInterpreter:false")
             js = js.replace("Play pressed: 66 kB homebrew","Play pressed")
+            # The demo has no Latte pipeline load. Exercise the same real
+            # stability gate with the zero-pipeline homebrew threshold.
+            if profile=="safe" and case not in ("waiting","nojit"):
+                js = js.replace('preset==="safe" ? 200 : null','preset==="safe" ? 0 : null')
             if case == "modules":
                 js = js.replace("[12,768,128]", "[1,5120,8]")
             if case == "bytes":
@@ -34,24 +38,40 @@ def run(browser, profile, case, limits, expected):
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=87"+("&nojit" if case=="nojit" else ""))
+    page.goto(BASE+"?profile="+profile+"&v=88"+("&nojit" if case=="nojit" else ""))
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     # Sample both safe profiles after 90 emulated frames for a heap comparison.
     frames = 90 if profile=="safe" and case in ("normal","nojit") else 13
     page.wait_for_function(f"window.cemuStats?.frames >= {frames} && JSON.parse(pcShortReport().slice(8)).submitIntervalsMs?.count > 5",timeout=90000)
+    if case not in ("waiting","nojit"):
+        page.wait_for_function("JSON.parse(pcShortReport().slice(8)).jit?.gate?.phase==='active'",timeout=60000)
+        page.wait_for_function("(()=>{const j=JSON.parse(pcShortReport().slice(8)).jit;return j.modules>0 || j.cap==='bytes'})()",timeout=60000)
+        before=page.evaluate('window.cemuStats.frames')
+        page.wait_for_function(f"window.cemuStats.frames > {before}+10",timeout=60000)
+    print("workers",case,len(page.workers),flush=True)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "87" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "88" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
     assert not jit["failed"], jit
+    if case=="waiting":
+        assert jit["gate"]["phase"]=="waiting" and jit["gate"]["threshold"]==200
+        assert jit["modules"]==jit["jumpPages"]==jit["funcs"]==0
+        print("PASS",profile,case,jit,packet["peaks"],flush=True)
+        page.close()
+        return
     if case=="nojit":
+        assert jit["gate"]["phase"]=="off"
         assert not packet["actualConfig"]["jit"]
         assert jit["modules"] == jit["jumpPages"] == jit["jumpKiB"] == 0
         print("PASS",profile,case,packet["peaks"],flush=True)
         page.close()
         return packet["peaks"]["wasmHeapMB"]
     assert packet["actualConfig"]["jit"]
+    assert jit["gate"]["phase"]=="active"
+    if profile=="safe":
+        assert jit["gate"]["stable"]>=3 and jit["gate"]["activeMs"]>=3000
     assert 0 < jit["jumpPages"] <= 65536 and jit["jumpKiB"] == 256+4*jit["jumpPages"], jit
     # Batch sizes depend on worker scheduling. A normal run can exhaust slots first.
     if case == "normal" and jit["cap"] == "modules":
@@ -71,6 +91,7 @@ def run(browser, profile, case, limits, expected):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=["--enable-unsafe-webgpu","--use-angle=swiftshader"])
+        run(browser,"safe","waiting",None,None)
         active=run(browser,"safe","normal",[12,786432,128],"open")
         disabled=run(browser,"safe","nojit",None,None)
         print("WASM heap delta at 90 frames (MB)",round(active-disabled,1),flush=True)
