@@ -40,7 +40,7 @@ def run(browser, profile, case, limits, expected):
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=89"+("&nojit" if case=="nojit" else ""))
+    page.goto(BASE+"?profile="+profile+"&v=90"+("&nojit" if case=="nojit" else ""))
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     # Sample both safe profiles after 90 emulated frames for a heap comparison.
@@ -54,11 +54,14 @@ def run(browser, profile, case, limits, expected):
     print("workers",case,len(page.workers),flush=True)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "89" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "90" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
     assert not jit["failed"], jit
     if profile=="smooth":
-        assert packet["shaderCache"]["state"]=="ready",packet.get("shaderCache")
+        if case=="waiting":
+            assert packet["shaderCache"]=={"state":"waiting","writes":0,"bytes":0,"hits":0}
+        else:
+            page.wait_for_function("JSON.parse(pcShortReport().slice(8)).shaderCache?.state==='ready'",timeout=15000)
     if case=="waiting":
         assert jit["gate"]["phase"]=="waiting" and jit["gate"]["threshold"]==200
         assert jit["modules"]==jit["jumpPages"]==jit["funcs"]==0

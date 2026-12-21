@@ -5,12 +5,12 @@ const swizzle=fs.readFileSync(new URL("../../pc-soft-swizzle.js",import.meta.url
 let clock=1;
 const pauses=[];
 const ctx=vm.createContext({
- Module:{pcSmooth:true,pcLazyShader:true,pcPacedGpu:true},
+ Module:{pcSmoothGate:new SharedArrayBuffer(4),pcSmooth:true,pcLazyShader:true,pcPacedGpu:true},
  performance:{now:()=>clock},pcPresenter:{stats:{presented:1}},
  setTimeout(fn,ms){if(ms!==300){pauses.push(ms);fn()}},clearTimeout(){},
 });
 vm.runInContext(swizzle,ctx);
-const fixture=vm.runInContext(`(()=>{
+const makeFixture=()=>vm.runInContext(`(()=>{
  let count=0;
  const pass={setPipeline(p){this.bound=p},setBindGroup(){},draw(){}};
  const device={
@@ -27,6 +27,21 @@ const fixture=vm.runInContext(`(()=>{
    enc.setPipeline(p);enc.draw();return pass.bound.id;
  }};
 })()`,ctx);
+const loading=makeFixture();
+for(let i=1;i<=5;i++){
+ clock+=180;ctx.pcPresenter.stats.presented+=5;
+ assert.equal(await loading.draw(7),i);
+}
+assert.deepEqual(pauses,[48]);
+assert.equal(loading.device.pcPipelineCost().pipelineHits,undefined);
+assert.equal(loading.device.pcPipelineCost().isolated,undefined);
+pauses.length=0;
+const fixture=makeFixture();
+fixture.device.pcCheckSmooth();
+assert.equal(fixture.device.pcShaderStats().state,"waiting");
+Atomics.store(new Int32Array(ctx.Module.pcSmoothGate),0,1);
+fixture.device.pcCheckSmooth();
+assert.equal(fixture.device.pcShaderStats().state,"off");
 assert.equal(await fixture.draw(1),1);
 assert.equal(await fixture.draw(1),1);
 assert.equal(fixture.device.pcPipelineCost().pipelineHits,1);

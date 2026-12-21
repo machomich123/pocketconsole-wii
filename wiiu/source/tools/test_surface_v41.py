@@ -24,7 +24,7 @@ with sync_playwright() as p:
  page.route('http://127.0.0.1/**',lambda route:route.fulfill(content_type='text/html',body='<title>depth</title>'))
  page.goto('http://127.0.0.1/')
  runtime=Path(__file__).resolve().parents[2].joinpath("build/cemu_web-mobile.js").read_text(encoding="utf8")
- page.add_script_tag(content="var Module={pcLowMem:true,pcQueueGuard:true,pcBindingFix:true,pcViewless:true,pcLazyShader:true,pcShaderTrace:true,pcPacedGpu:true,pcLeanShaders:true};"+runtime[runtime.index("function pcRewriteSwizzle"):runtime.index("function _emwgpuBufferDestroy")])
+ page.add_script_tag(content="var Module={pcLowMem:true,pcQueueGuard:true,pcBindingFix:true,pcViewless:true,pcLazyShader:true,pcShaderTrace:true,pcPacedGpu:true,pcLeanShaders:true};"+runtime[runtime.index("var Module=moduleArg;")+len("var Module=moduleArg;"):runtime.index("var ENVIRONMENT_IS_WEB=")])
  for run in range(5):
   result=page.evaluate("""async()=>{
  const a=await navigator.gpu.requestAdapter();if(!a)return 'no adapter';

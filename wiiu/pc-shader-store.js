@@ -16,13 +16,13 @@ async function pcOpenShaderStore(device,title){
  try{
   let dir=await navigator.storage.getDirectory();
   for(const sub of ["cemu","cache"])dir=await dir.getDirectoryHandle(sub,{create:true});
-  const name="pc-wgsl1-e1d9e13433a73920-"+title.toLowerCase()+".bin";
+  const name="pc-race1-e1d9e13433a73920-"+title.toLowerCase()+".bin";
   file=await (await dir.getFileHandle(name,{create:true})).createSyncAccessHandle();
-  const limit=24*1024*1024,maxRecord=512*1024,index=new Map();
+  const limit=4*1024*1024,maxRecord=128*1024,index=new Map();
   const hash=(bytes,h)=>{for(let i=0;i<bytes.length;i++)h=Math.imul(h^bytes[i],16777619);return h>>>0};
   const header=new Uint32Array(5),head=new Uint8Array(header.buffer);
   let pos=0,size=file.getSize();
-  while(pos+20<=size && pos<limit && index.size<4096){
+  while(pos+20<=size && pos<limit && index.size<512){
    if(file.read(head,{at:pos})!==20)break;
    const [id,stage,a,b,sum]=header;
    if(!a||!b||a+b>maxRecord||pos+20+a+b>Math.min(size,limit))break;
@@ -49,7 +49,7 @@ async function pcOpenShaderStore(device,title){
     }catch{fail();return null;}finally{elapsed(t);}
    },
    save(src,stage,out){
-    if(!src.length||!out.length||src.length+out.length>maxRecord||index.size>=4096||pos+20+src.length+out.length>limit)return;
+    if(!src.length||!out.length||src.length+out.length>maxRecord||index.size>=512||pos+20+src.length+out.length>limit)return;
     const t=performance.now();
     try{
      const id=hash(src,2166136261^stage);
@@ -70,7 +70,7 @@ async function pcOpenShaderStore(device,title){
 // Same ABI as the Emscripten import. Cache misses always use the upstream
 // translator. Copy bytes before the next Naga call can reuse its result.
 function pcTranslateShader(src,len,stage,isError){
- if(!pcShaderStore || len<=0 || len>524288)return pcTranslateUncached(src,len,stage,isError);
+ if(!pcShaderStore || len<=0 || len>131072)return pcTranslateUncached(src,len,stage,isError);
  const input=HEAPU8.subarray(src,src+len);
  const hit=pcShaderStore.find(input,stage);
  if(hit){

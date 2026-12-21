@@ -48,7 +48,21 @@ function pcRewriteSwizzle(code, mappings) {
  return helpers.size?result+"\n"+[...helpers.values()].join("\n")+"\n":result;
 }
 function pcInstallSwizzle(device){
- if(Module.pcShaderTitle && typeof pcOpenShaderStore==="function")pcOpenShaderStore(device,Module.pcShaderTitle);
+ // The loading path stays on V88 pacing. No shader-store access, descriptor
+ // serialization or weak pipeline entries until the C++ gate has opened.
+ let smoothActive=false;
+ if(Module.pcSmooth){
+  const gate=Module.pcSmoothGate?new Int32Array(Module.pcSmoothGate):null;
+  device.pcShaderStats=()=>({state:"waiting",writes:0,bytes:0,hits:0});
+  device.pcCheckSmooth=()=>{
+   if(!gate||Atomics.load(gate,0)!==1||smoothActive)return;
+   smoothActive=true;
+   device.pcCheckSmooth=null;
+   if(Module.pcShaderTitle && typeof pcOpenShaderStore==="function")
+    pcOpenShaderStore(device,Module.pcShaderTitle);
+   else device.pcShaderStats=()=>({state:"off"});
+  };
+ }
  const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
  let variants=0,rewrites=0,lastReport=0;
  const log=msg=>Module["print"]?.("[PCGPU] software swizzle "+msg);
@@ -152,7 +166,7 @@ function pcInstallSwizzle(device){
   const job=paceTail.then(async()=>{
    const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
    const presented=typeof pcPresenter==="undefined"?0:pcPresenter?.stats?.presented||0;
-   if(Module.pcSmooth && compiled>compiledAtLastPace && compiled-compiledAtLastPace<4 && now-lastCompileAt>=100 && presented-lastCompileFrame>=2){
+   if(smoothActive && compiled>compiledAtLastPace && compiled-compiledAtLastPace<4 && now-lastCompileAt>=100 && presented-lastCompileFrame>=2){
     cost.isolated=(cost.isolated||0)+compiled-compiledAtLastPace;
     compiledAtLastPace=compiled;
    }
@@ -188,7 +202,7 @@ function pcInstallSwizzle(device){
  const ids=new WeakMap(),recent=new Map();
  let nextId=0;
  function pipelineKey(desc){
-  if(!Module.pcSmooth||typeof WeakRef!=="function"||!desc.layout||desc.layout==="auto")return;
+  if(!smoothActive||typeof WeakRef!=="function"||!desc.layout||desc.layout==="auto")return;
   function id(obj){if(!ids.has(obj))ids.set(obj,++nextId);return ids.get(obj);}
   try{
    const key=JSON.stringify({...desc,layout:id(desc.layout),

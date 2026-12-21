@@ -26,6 +26,14 @@ onmessage=async({data:mode})=>{
    HEAPU8.set(broken,100);wgr_naga_translate(100,broken.length,0,4);
    if(!HEAP32[1]||d.pcShaderStats().writes!==1)throw Error("invalid shader cached");
   }
+  if(mode==="limit"){
+   const payload=new Uint8Array(120*1024);
+   for(let i=0;i<48;i++)pcShaderStore.save(Uint8Array.of(i,1),3,payload);
+   const after=d.pcShaderStats();
+   if(after.bytes>4*1024*1024||after.bytes<4000000||after.writes>=49)throw Error("disk cap");
+   if(!pcShaderStore.find(source,0))throw Error("hit lost at cap");
+   result.limit=after.bytes;
+  }
   finish();await Promise.resolve();
   if(mode==="damage"){
    const dir=await (await (await navigator.storage.getDirectory()).getDirectoryHandle("cemu")).getDirectoryHandle("cache");
@@ -66,5 +74,7 @@ with sync_playwright() as pw:
     assert warm["stats"]["hits"]==1 and not warm["translated"]
     assert broken["stats"]["errors"]==1 and broken["translated"]
     assert cold["text"]==warm["text"]==broken["text"]
+    full=run("limit")
+    assert full["limit"]<=4194304
     print("PASS cold, warm, stage isolation, invalid source and corrupt OPFS fallback")
     browser.close()

@@ -25,6 +25,7 @@ SHIM_FILES = [
 ]
 
 ALL_WORKER_FLAGS = [
+    ("pcSmoothGate", "Module[\"pcSmoothGate\"]||null"),
     ("pcShaderTitle", "Module[\"pcShaderTitle\"]||null"),
     ("pcSmooth", "!!Module[\"pcSmooth\"]"),
     ("pcGpuTrace", "!!Module[\"pcGpuTrace\"]"),
@@ -96,7 +97,7 @@ def main():
     # Keep the synchronous WASM ABI. Only consult the local store when ready.
     import hashlib
     naga = (wiiu/"build"/"naga_shim.wasm").read_bytes()
-    assert "pc-wgsl1-"+hashlib.sha256(naga).hexdigest()[:16] in s, "Update Naga cache namespace"
+    assert "pc-race1-"+hashlib.sha256(naga).hexdigest()[:16] in s, "Update Naga cache namespace"
     marker = "function wgr_naga_translate(src,len,stage,isError){"
     if "function pcTranslateUncached(" not in s:
         assert s.count(marker)==1
@@ -161,7 +162,7 @@ def main():
         'try{if(Module["pcSoftSwizzle"]&&typeof pcInstallSwizzle==="function")pcInstallSwizzle(device);}catch(e){err("[pcShim softswizzle] "+e);}'
         'try{if(Module["pcColorProbe"]&&typeof pcInstallColorProbe==="function")pcInstallColorProbe(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"colorProbe",profile:p})));}catch(e){err("[pcShim colorprobe] "+e);}'
         'try{if(Module["pcAttachmentFix"]&&typeof pcInstallAttachmentFix==="function")pcInstallAttachmentFix(device);}catch(e){err("[pcShim attachmentfix] "+e);}'
-        'try{if(Module["pcTransfer"]&&typeof pcRaceTransfer==="function")pcRaceTransfer(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"transfer",profile:p})),Module["pcCaptureOps"]?p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"transferStep",profile:p})):null,!!Module["pcSurface"]);}catch(e){err("[pcShim transfer] "+e);}'
+        'try{if(Module["pcTransfer"]&&typeof pcRaceTransfer==="function")pcRaceTransfer(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"transfer",profile:p})),(Module["pcCaptureOps"]||Module["pcSmooth"])?p=>{if(Module["pcCaptureOps"]||p.part<=1)Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"transferStep",profile:p}));}:null,!!Module["pcSurface"]);}catch(e){err("[pcShim transfer] "+e);}'
         'try{if(Module["pcTexPool"]&&typeof pcInstallTexPool==="function")pcInstallTexPool(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"texPool",profile:p})));}catch(e){err("[pcShim texpool] "+e);}'
         'try{if(Module["pcMipDrop"]&&typeof pcInstallMipDrop==="function")pcInstallMipDrop(device,p=>Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind:"mipDrop",profile:p})));}catch(e){err("[pcShim mipdrop] "+e);}'
         'if(Module["pcQueueGuard"]){'

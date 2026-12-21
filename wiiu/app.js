@@ -648,9 +648,11 @@ async function syncWakeLock() {
 }
 document.addEventListener("visibilitychange", syncWakeLock);
 
+let pcSmoothGate=null;
 const pcGpuErrors=new Set();
 function handleOutput(line) {
   if (typeof line==="string" && (line.startsWith("[Cemu]") || line.startsWith("[WebGPU]"))) {
+    if(pcSmoothGate && line.startsWith("[Cemu] jit gate: 2 "))Atomics.store(pcSmoothGate,0,1);
     window.pcRunTiming?.(line);
     if(line.startsWith("[Cemu] jit budget:")||line.startsWith("[Cemu] jit gate:")) return;
   }
@@ -1067,7 +1069,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=89":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=90":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1108,6 +1110,8 @@ async function startEmulator(path, gameUrl, info = {}) {
   const jitCaps = (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
   const gatePipelines = (smooth||preset==="safe") ? 200 : null;
   const noJit = !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
+  pcSmoothGate=smooth && !noJit && typeof SharedArrayBuffer==="function"
+    ? new Int32Array(new SharedArrayBuffer(4)) : null;
   window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
   window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
@@ -1134,6 +1138,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcLazyShader: query.has("lazyshader"),
     pcPacedGpu: query.has("pacedgpu"),
     pcSmooth: smooth,
+    pcSmoothGate: pcSmoothGate?.buffer||null,
     pcShaderTitle: smooth && !query.has("nocache") ? info.titleId||null : null,
     pcLoadPace: false, // Keep V84 pacing and its 48 ms burst breather while loading.
     pcLeanShaders: query.has("leanshaders"),
@@ -1156,7 +1161,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=89":"cemu_web-1792m.wasm?v=89"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=90":"cemu_web-1792m.wasm?v=90"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
