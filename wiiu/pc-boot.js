@@ -1,5 +1,6 @@
-import "./pc-run-report.js?v=90";
-import {progressFor} from "./pc-progress.js?v=90";
+import {setupUpload} from "./pc-upload.js?v=91";
+import "./pc-run-report.js?v=91";
+import {progressFor} from "./pc-progress.js?v=91";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const profile=q.get("profile");
@@ -7,7 +8,7 @@ if(profile==="smooth"||profile==="safe"||profile==="medium"){
  const flags="mem1792 microcache mipdrop texpool surface41 transfer stagedmem gentlemem gpucompat raceprofile mobilelimits softswizzle lowmem lazyshader pacedgpu leanshaders attachmentfix nodrawsync queueguard";
  for(const flag of flags.split(" ")) q.set(flag,"");
  q.set("pool","1");
- q.set("v","90");
+ q.set("v","91");
  history.replaceState(history.state,"","?"+q+location.hash);
 }
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -79,7 +80,7 @@ function updateProgress(message){
 }
 setInterval(()=>{if(!started||failed||progress===100)return;const secs=Math.floor((performance.now()-stageAt)/1000);document.querySelector("#pcProgressAge").textContent=secs>=10?"No new startup milestone for "+secs+" s":"";},1000);
 window.pcRecord=(message)=>{
- if(/^Play pressed$/.test(message)){document.body.classList.add("pc-playing");window.pcRunStart?.();}
+ if(/^Play pressed$/.test(message)){document.body.classList.add("pc-playing");window.pcRunStart?.();resetUpload();}
  if(/^(Launch failed|Runtime abort|Memory allocation failed|Startup failed|Rejected:|Error:|Demo failed)/i.test(message))window.pcRunFail?.(message);
  else if(!/^Core:.*(?:frames\/s|fiber|jit funcs|frame pace)/i.test(message))window.pcRunEvent?.("stage",message,/^(Before memory|Memory grown|First game|Calling game|Shared memory)/.test(message));
 
@@ -111,12 +112,11 @@ function saveLogFile(file){
  document.querySelector("#pcReportStatus").textContent="Log file saved or download opened. Attach it in ChatGPT.";
 }
 document.querySelector("#pcSaveLogs").onclick=()=>saveLogFile(makeLogFile());
-document.querySelector("#pcCopyAll").onclick=async()=>{
- const compact=window.pcShortReport?.()||"PCLOG 1: No run recorded";
- const b=document.querySelector("#pcCopyAll");
- try{await navigator.clipboard.writeText(compact);b.textContent="Copied!";setTimeout(()=>b.textContent="Copy short log",1800);}
- catch{const out=document.querySelector("#pcTrace");showDetails(true);out.hidden=false;out.textContent=compact;const r=document.createRange();r.selectNodeContents(out);getSelection().removeAllRanges();getSelection().addRange(r);}
-};
+const resetUpload=setupUpload(document.querySelector("#pcCopyAll"),()=>{
+ const {current,previous:prior}=window.pcRunReport();
+ return {schema:1,run:current||prior,memory:current?memSamples.slice():[],
+  gpu:current?gpuLines.slice():previousGpu.slice(),boot:current?trace.slice():previous.slice()};
+});
 document.querySelector("#pcShareLogs").onclick=async()=>{
  const file=makeLogFile(),data={files:[file]};
  try{if(navigator.canShare?.(data)&&navigator.share){await navigator.share(data);return;}}catch(error){if(error?.name==="AbortError")return;}
@@ -157,8 +157,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ('+(window.pcMem1792?'1.61':window.pcCompactMemory?'2.00':'2.31')+' GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=90';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=90');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=91';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=91');
  // V78: block iOS Safari/Edge long-press copy menu and pinch/double-tap zoom on gamepad controls
  const pad=document.querySelector('#pcPad');
  if(pad){
