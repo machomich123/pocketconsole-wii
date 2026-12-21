@@ -1,4 +1,4 @@
-name: Build iOS 1696 MiB Cemu WASM
+name: Build iOS 1648 MiB Cemu WASM
 
 on:
   workflow_dispatch:
@@ -27,6 +27,7 @@ jobs:
           git checkout a2c58d6c5950b9aab2c6593baa23bab1ceb90aa9
           git submodule update --init dependencies/ZArchive dependencies/imgui
           git apply --whitespace=nowarn /tmp/cemu-build/patches/cemu-web.patch
+          python3 /tmp/cemu-build/web/tools/mobile_jit.py
 
       - name: Fetch and build deps (fmt, pugixml, zstd, glm, rapidjson, openssl, curl)
         run: |
@@ -42,7 +43,7 @@ jobs:
           emconfigure ./Configure linux-generic32 no-asm no-threads no-shared no-dso no-engine no-tests -pthread -msimd128 -fwasm-exceptions
           make -j$(nproc) CROSS_COMPILE="" CC=emcc AR=emar RANLIB=emranlib build_generated libcrypto.a libssl.a
 
-      - name: Patch C++ 1,696 MiB 32 MiB segment table (352 MiB below iOS 2 GiB limit!)
+      - name: Patch C++ 1,648 MiB 32 MiB segment table (352 MiB below iOS 2 GiB limit!)
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -222,10 +223,10 @@ jobs:
           emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-DFMT_USE_CONSTEVAL=0 -I$EMSDK/upstream/emscripten/system/lib/wasmfs"
           ninja -C build-web cemu_web
 
-      - name: Upload 1696 MiB WASM artifact
+      - name: Upload 1648 MiB WASM artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cemu-web-ios-1696m
+          name: cemu-web-ios-1648m
           path: |
             /tmp/cemu-build/build-web/cemu_web.wasm
             /tmp/cemu-build/build-web/cemu_web.js
