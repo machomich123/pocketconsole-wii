@@ -77,3 +77,67 @@ sub("if (curEpoch != hotInitEpoch)", """// Mobile uses only heat-filtered Tier 1
         continue;
         if (curEpoch != hotInitEpoch)""")
 worker.write_text(src)
+
+# The sparse web table uses null as the unvisited sentinel. Empty reads must
+# never fault in a page, including interpreter probes after the JIT cap.
+header = root / "PPCRecompiler.h"
+src = header.read_text()
+sub("use 4MB blocks allocated on first access", "use 4 KiB pages allocated on first write")
+sub("static constexpr uint32 kBlockShift = 20; // 1M entries per block (4MB of PPC code)", """static constexpr uint32 kBlockShift = 10;
+    static constexpr uint32 kByteShift = kBlockShift + 2;
+    static constexpr uint32 kSlotMask = (1u << kBlockShift) - 1;
+    static_assert(sizeof(PPCREC_JUMP_ENTRY) == 4);
+    PPCREC_JUMP_ENTRY lookup(size_t idx) const
+    {
+        size_t b = idx >> kBlockShift;
+        if (b >= kNumBlocks) return nullptr;
+        auto* p = blocks[b].load(std::memory_order_acquire);
+        return p ? p[idx & kSlotMask] : nullptr;
+    }""")
+header.write_text(src)
+
+def replace_exact(old, new, count):
+    global src
+    assert src.count(old) == count, (old, src.count(old))
+    src = src.replace(old, new)
+
+src = backend.read_text()
+replace_exact("i32c(22);", "i32c(PPCRecWebJumpTable::kByteShift);", 3)
+replace_exact("i32cu(0x3FFFFC);", "i32cu(PPCRecWebJumpTable::kSlotMask << 2);", 3)
+replace_exact("blocks[targetIp >> 22]", "blocks[targetIp >> PPCRecWebJumpTable::kByteShift]", 2)
+replace_exact("(targetIp >> 2) & 0xFFFFFu", "(targetIp >> 2) & PPCRecWebJumpTable::kSlotMask", 3)
+replace_exact("blocks[ip >> 22][(ip >> 2) & 0xFFFFF]", "page + slot, shared with PPCRecWebJumpTable", 3)
+for addr in ("ip", "addr"):
+    sub(f"ppcRecompilerDirectJumpTable[{addr} / 4]", f"ppcRecompilerDirectJumpTable.lookup({addr} / 4)")
+sub("void PcReport(){", """extern std::atomic<uint32> pcJumpPages;
+void PcReport(){""")
+sub(r'%u %llu\n",pcModules()', r'%u %llu pages: %u\n",pcModules()')
+sub("(unsigned long long)pcCompileUs.load());","(unsigned long long)pcCompileUs.load(),(unsigned)pcJumpPages.load());")
+backend.write_text(src)
+
+src = worker.read_text()
+sub("extern bool PcStopped();","std::atomic<uint32> pcJumpPages{0};\nextern bool PcStopped();")
+sub("blocks[b].store(p, std::memory_order_release);", """if (p) ++pcJumpPages;
+        blocks[b].store(p, std::memory_order_release);""")
+# Skip the native VM pre-touch. MemMapperWeb already zeroes the root, and
+# AllocBlock uses calloc. Native 4 MiB reservation spans are not contiguous here.
+a = src.index("void PPCRecompiler_reserveLookupTableBlock(")
+b = src.index("bool PPCRecompiler_findFuncRanges(",a)
+src = src[:a] + """void PPCRecompiler_reserveLookupTableBlock(uint32) {}
+void PPCRecompiler_allocateRange(uint32, uint32) {}
+
+""" + src[b:]
+a = src.index("uint32 numBlocks = PPCRecompiler_GetNumAddressSpaceBlocks();")
+b = src.index("s_ppcRecompilerState.recompilerEnableCount = 0;",a)
+src = src[:a] + """if (ppcRecompilerInstanceData)
+    {
+        for (auto& page : ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable.blocks)
+            free(page.exchange(nullptr));
+        pcJumpPages.store(0);
+    }
+    """ + src[b:]
+import re
+src, n = re.subn(r'ppcRecompilerDirectJumpTable\[([^\n;]+? / 4)\](?!\s*=[^=])',
+                 r'ppcRecompilerDirectJumpTable.lookup(\1)',src)
+assert n >= 10
+worker.write_text(src)
