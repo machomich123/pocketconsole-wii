@@ -1,3 +1,6 @@
+#include <atomic>
+#include <cstdint>
+extern std::atomic<uint32_t> g_pcPipelineRequests;
 // WebGPU renderer backend for Cemu (browser build).
 //
 // Runs entirely on the Latte (GPU) thread, which is a pthread that owns the OffscreenCanvas.
@@ -5333,6 +5336,7 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 		}
 		WgrScopedTimer _t(m_tPipeline);
 		m_newPipelines++;
+		g_pcPipelineRequests.fetch_add(1, std::memory_order_relaxed);
 
 		// vertex layout
 		std::vector<WGPUVertexBufferLayout> vbl;

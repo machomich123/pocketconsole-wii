@@ -43,6 +43,10 @@ void PPCTimer_init();
 void WebCreateNullRenderer();
 void WebDumpThreads();
 void PcReport();
+void PcPump();
+bool PcStopped();
+bool PcActivate();
+std::atomic<uint32> g_pcPipelineRequests{0};
 uint64 WasmJit_GetStats(uint64& bytes, uint64& failed, uint64& enters, uint64& calls);
 uint64 WebGetNullRendererStats(uint64& draws);
 #if defined(CEMU_WEB_WEBGPU)
@@ -868,9 +872,24 @@ int main(int argc, char* argv[])
 	uint64 lastSwaps = 0;
 	uint64 lastCycles = 0;
 	uint64 lastSwitches = 0;
+    const char* gate = getenv("CEMU_JIT_GATE");
+    const uint32 minPipes = gate ? (uint32)std::clamp(atoi(gate), 0, 10000) : 0;
+    bool enabled = !getenv("CEMU_NOJIT") && !gate;
+    uint32 stable = 0, prevPipes = 0;
+    int phase = getenv("CEMU_NOJIT") ? 0 : (gate ? 1 : 2);
 	while (true)
 	{
-		std::this_thread::sleep_for(std::chrono::seconds(1));
+		// Use the existing sleeping stats thread for short slices of Tier 1.
+        if (enabled && !PcStopped())
+        {
+            const auto end = std::chrono::steady_clock::now()+std::chrono::seconds(1);
+            do {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                PcPump();
+            } while (std::chrono::steady_clock::now()<end && !PcStopped());
+            std::this_thread::sleep_until(end);
+        }
+        else std::this_thread::sleep_for(std::chrono::seconds(1));
 		uint64 draws = 0;
 		uint64 swaps = 0;
 #if defined(CEMU_WEB_WEBGPU)
@@ -882,7 +901,16 @@ int main(int argc, char* argv[])
 		uint64 cycles = g_webGuestCycles.load();
 		uint64 dSwaps = swaps >= lastSwaps ? (swaps - lastSwaps) : swaps;
 		printf("[Cemu] frames/s: %llu  total frames: %llu  draws: %llu  guest MHz: %.1f\n", (unsigned long long)dSwaps, (unsigned long long)swaps, (unsigned long long)draws, (double)(cycles - lastCycles) / 1e6);
-		lastSwaps = swaps;
+		const uint32 pipes = g_pcPipelineRequests.load(std::memory_order_relaxed);
+        if (phase == 1)
+        {
+            const bool ready = pipes >= minPipes && dSwaps >= (minPipes ? 12u : 3u) && pipes-prevPipes <= 8;
+            stable = ready ? stable+1 : 0;
+            if (stable >= 3 && PcActivate()) { enabled=true; phase=2; }
+        }
+        prevPipes = pipes;
+        printf("[Cemu] jit gate: %d %u %u %u\n",phase,pipes,minPipes,stable);
+        lastSwaps = swaps;
 		lastCycles = cycles;
 		uint64 sw = g_webFiberSwitches.load();
 		{

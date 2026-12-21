@@ -141,3 +141,42 @@ src, n = re.subn(r'ppcRecompilerDirectJumpTable\[([^\n;]+? / 4)\](?!\s*=[^=])',
                  r'ppcRecompilerDirectJumpTable.lookup(\1)',src)
 assert n >= 10
 worker.write_text(src)
+# Service the bounded compiler on the existing web stats thread. No additional
+# pthread, worker-side copy of the runtime, or JIT work during the load gate.
+src = worker.read_text()
+sub("extern bool PcStopped();", """extern bool PcStopped();
+static std::atomic_bool pcActive{false};
+static std::mutex pcServiceMutex;
+bool PcActivate(){
+    std::lock_guard lock(pcServiceMutex);
+    if (!s_ppcRecompilerState.initialized || s_ppcRecompilerState.workerThreadStopSignal) return false;
+    pcActive.store(true, std::memory_order_release);
+    return true;
+}""")
+sub("if (PcStopped()) return;", "if (!pcActive.load(std::memory_order_relaxed) || PcStopped()) return;")
+replace_exact("if (s_ppcRecompilerState.recompilerEnableCount <= 0)",
+              "if (!pcActive.load(std::memory_order_relaxed) || s_ppcRecompilerState.recompilerEnableCount <= 0)", 3)
+sub("s_ppcRecompilerState.invalidationRanges.emplace_back(startAddr, endAddr-startAddr);",
+    "if (pcActive.load() && !PcStopped()) s_ppcRecompilerState.invalidationRanges.emplace_back(startAddr, endAddr-startAddr);")
+a = src.index("void PPCRecompiler_thread()")
+b = src.index("#define PPC_REC_ALLOC_BLOCK_SIZE",a)
+body = src[src.index("uint32 compiledThisRound = 0;",a):src.index("// Zero-overhead timeslice PC sampling",a)]
+assert body.count("while (true)") == 1
+body = body.replace("while (true)", """const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
+        while (compiledThisRound < 8 && std::chrono::steady_clock::now() < deadline)""")
+src = src[:a] + """void PcPump()
+{
+    std::lock_guard lock(pcServiceMutex);
+    if (!pcActive.load() || PcStopped() || s_ppcRecompilerState.workerThreadStopSignal) return;
+    static uint32 pendingFlushTicks = 0, activeFlushTicks = 0;
+    """ + body + """
+#endif
+}
+
+""" + src[b:]
+sub("s_ppcRecompilerState.workerThread = std::thread(PPCRecompiler_thread);",
+    'pcActive.store(getenv("CEMU_JIT_GATE") == nullptr);')
+sub("s_ppcRecompilerState.workerThreadStopSignal = true;", """std::lock_guard lock(pcServiceMutex);
+    pcActive.store(false);
+    s_ppcRecompilerState.workerThreadStopSignal = true;""")
+worker.write_text(src)
