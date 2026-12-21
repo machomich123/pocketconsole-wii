@@ -1,22 +1,55 @@
+const repo="machomich123/pocketconsole-logs";
+export async function archive(token,data,signal){
+ async function api(path,options={}){
+  const r=await fetch("https://api.github.com/repos/"+repo+path,{
+   credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal,
+   headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json",...(options.body?{"Content-Type":"application/json"}:{})},...options
+  });
+  if(!r.ok)throw Error(String(r.status));
+  return r.json();
+ }
+ const info=await api("");
+ if(info.private!==true||info.full_name!==repo)throw Error("private");
+ const json=JSON.stringify(data,(_,v)=>typeof v==="string"?v.replace(/github_pat_[\w]+|https?:\/\/\S+|(?:\/opfs\/|\/game\/)\S+|(?<!\S)\S+\.wua\b/gi,"[local]"):v);
+ const bytes=new TextEncoder().encode(json);
+ let binary="";
+ for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ const content=btoa(binary),id=crypto.randomUUID();
+ const path="runs/"+id+".json";
+ const saved=await api("/contents/"+path,{method:"PUT",body:JSON.stringify({message:"Diagnostic "+id.slice(0,8),content})});
+ if(saved.content?.path!==path||!saved.commit?.sha||! /^[0-9a-f]{40,64}$/.test(saved.content.sha))throw Error("receipt");
+ const copy=await api("/git/blobs/"+saved.content.sha);
+ if(copy.encoding!=="base64"||copy.content.replace(/\s/g,"")!==content)throw Error("readback");
+ return id.slice(0,8);
+}
 export function setupUpload(button,read){
- const storage="pc.inbox.v1",hash=new URLSearchParams(location.hash.slice(1));
- let target=hash.get("upload");
- const valid=/^([a-z0-9-]{5,60})\.([A-Za-z0-9_-]{43})$/;
- if(target){
-  history.replaceState(history.state,"",location.pathname+location.search);
-  if(valid.test(target))try{localStorage.setItem(storage,target)}catch{}
- }else try{target=localStorage.getItem(storage)}catch{}
- const match=valid.exec(target);
- const status=document.querySelector("#pcUploadStatus");
+ const key="pc.logs.github.v1",status=document.querySelector("#pcUploadStatus");
+ const panel=document.querySelector("#pcGH"),input=document.querySelector("#pcToken");
+ let token="",busy=false;
+ if(location.hash.startsWith("#upload="))history.replaceState(history.state,"",location.pathname+location.search);
+ try{localStorage.removeItem("pc.inbox.v1");token=localStorage.getItem(key)||""}catch{}
  const reset=()=>{
   button.textContent="Last opp logg";
-  status.textContent=match?"Privat GitHub via PC og localhost.run":"Åpne privat PC-lenke for opplasting";
+  status.textContent=token?"Privat GitHub · klar":"Koble til privat GitHub";
  };
  reset();
- let busy=false;
+ document.querySelector("#pcSaveToken").onclick=()=>{
+  const value=input.value.trim();
+  if(!/^github_pat_[\w]{20,}$/.test(value)){status.textContent="Bruk en finmasket GitHub-nøkkel.";return}
+  try{
+   localStorage.removeItem(key);
+   if(document.querySelector("#pcRemember").checked)localStorage.setItem(key,value);
+  }catch{status.textContent="Kunne ikke lagre. Fjern krysset og prøv igjen.";return}
+  token=value;input.value="";panel.open=false;reset();
+ };
+ document.querySelector("#pcForget").onclick=()=>{
+  token=input.value="";
+  try{localStorage.removeItem(key)}catch{status.textContent="Slett nettstedsdata for å fjerne nøkkelen.";return}
+  reset();
+ };
  button.onclick=async()=>{
   if(busy)return;
-  if(!match){status.textContent="Åpne den private lenken fra PC-en først.";return}
+  if(!token){panel.open=true;input.focus();return}
   const data=read();
   if(!data.run){status.textContent="Ingen spilløkt er lagret.";return}
   busy=button.disabled=true;
@@ -24,22 +57,12 @@ export function setupUpload(button,read){
   status.textContent="V"+data.run.build+" · venter på GitHub";
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),26000);
   try{
-   const key=await crypto.subtle.importKey("raw",Uint8Array.from(atob(match[2].replace(/-/g,"+").replace(/_/g,"/")+"="),c=>c.charCodeAt(0)),"AES-GCM",false,["encrypt","decrypt"]);
-   const json=JSON.stringify(data,(_,v)=>typeof v==="string"?v.replace(/https?:\/\/\S+|(?:\/opfs\/|\/game\/)\S+|\S+\.wua\b/gi,"[local]"):v);
-   const zip=await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-   const iv=crypto.getRandomValues(new Uint8Array(12));
-   const body=new Blob([iv,await crypto.subtle.encrypt({name:"AES-GCM",iv},key,zip)],{type:"text/plain"});
-   const r=await fetch("https://"+match[1]+".app.lhr.life/github",{method:"POST",body,credentials:"omit",redirect:"error",referrerPolicy:"no-referrer",signal:ctrl.signal});
-   if(!r.ok)throw Error();
-   const receipt=new Uint8Array(await r.arrayBuffer());
-   if(receipt.length!==40)throw Error();
-   const ack=new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:receipt.slice(0,12),additionalData:new TextEncoder().encode("github-v1")},key,receipt.slice(12)));
-   if(!iv.every((v,i)=>ack[i]===v))throw Error();
+   const id=await archive(token,data,ctrl.signal);
    button.textContent="✓ Lagret på GitHub";
-   status.textContent="V"+data.run.build+" · "+Array.from(iv.slice(0,4),x=>x.toString(16).padStart(2,"0")).join("")+" · Skriv «sjekk loggen»";
-  }catch{
+   status.textContent="V"+data.run.build+" · "+id+" · Skriv «sjekk loggen»";
+  }catch(e){
    button.textContent="Prøv igjen";
-   status.textContent="Ikke bekreftet. Sjekk PC og nett eller bruk Details.";
+   status.textContent="Ikke bekreftet. "+(["401","403","404","private"].includes(e.message)?"Sjekk nøkkel og tilgang til privat loggrepo.":"Prøv igjen eller bruk Details.");
   }finally{
    clearTimeout(timer);busy=button.disabled=false;
    if(read().run?.started!==data.run.started)reset();

@@ -183,7 +183,11 @@ function pcInstallSwizzle(device){
     // Wait only for work already submitted, then yield a real macrotask breather so iOS
     // WebKit GPUProcess & MTLCompilerService drain autoreleasepool / transient LLVM compiler RAM.
     let timer;
-    try{await Promise.race([device.queue.onSubmittedWorkDone(),new Promise(r=>timer=setTimeout(r,300))]);}finally{clearTimeout(timer);}
+    try{
+       const timedOut=await Promise.race([device.queue.onSubmittedWorkDone().then(()=>false),new Promise(r=>timer=setTimeout(()=>r(true),300))]);
+       if(timedOut)cost.fenceTimeouts=(cost.fenceTimeouts||0)+1;
+       cost.maxWaitMs=Math.max(cost.maxWaitMs||0,Math.round(performance.now()-start));
+      }finally{clearTimeout(timer);}
     const breather=loading?48:compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;

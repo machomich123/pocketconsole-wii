@@ -40,7 +40,7 @@ def run(browser, profile, case, limits, expected):
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=92"+("&nojit" if case=="nojit" else ""))
+    page.goto(BASE+"?profile="+profile+"&v=93"+("&nojit" if case=="nojit" else ""))
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     # Sample both safe profiles after 90 emulated frames for a heap comparison.
@@ -54,7 +54,7 @@ def run(browser, profile, case, limits, expected):
     print("workers",case,len(page.workers),flush=True)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "92" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "93" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
     assert not jit["failed"], jit
     if profile=="smooth":
