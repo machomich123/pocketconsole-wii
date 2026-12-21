@@ -1,6 +1,6 @@
-import {setupUpload} from "./pc-upload.js?v=93";
-import "./pc-run-report.js?v=93";
-import {progressFor} from "./pc-progress.js?v=93";
+import {setupUpload} from "./pc-upload.js?v=94";
+import "./pc-run-report.js?v=94";
+import {progressFor} from "./pc-progress.js?v=94";
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
 const profile=q.get("profile");
@@ -8,7 +8,7 @@ if(profile==="smooth"||profile==="safe"||profile==="medium"){
  const flags="mem1792 microcache mipdrop texpool surface41 transfer stagedmem gentlemem gpucompat raceprofile mobilelimits softswizzle lowmem lazyshader pacedgpu leanshaders attachmentfix nodrawsync queueguard";
  for(const flag of flags.split(" ")) q.set(flag,"");
  q.set("pool","1");
- q.set("v","93");
+ q.set("v","94");
  history.replaceState(history.state,"","?"+q+location.hash);
 }
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -75,7 +75,7 @@ function updateProgress(message){
  if(v!==null&&v>=progress){if(v>progress||/^Play pressed/.test(message)){stageAt=performance.now();document.querySelector("#pcProgressAge").textContent="";}progress=v;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
  if(error){showDetails(true);failed=true;document.querySelector("#pcProgressDetail").textContent=sanitize(message);}
  const box=document.querySelector("#pcBootProgress");box.dataset.failed=String(failed);
- document.querySelector("#pcProgressTitle").textContent=failed?"Startup failed":progress===100?"Game drawing (visibility unverified)":"Starting "+gameName+" (estimated)";
+ document.querySelector("#pcProgressTitle").textContent=failed?(progress===100?"Game stopped":"Startup failed"):progress===100?"Game drawing (visibility unverified)":"Starting "+gameName+" (estimated)";
  document.querySelector("#pcPercent").textContent=progress+"%";document.querySelector("#pcProgressBar").value=progress;
 }
 setInterval(()=>{if(!started||failed||progress===100)return;const secs=Math.floor((performance.now()-stageAt)/1000);document.querySelector("#pcProgressAge").textContent=secs>=10?"No new startup milestone for "+secs+" s":"";},1000);
@@ -140,7 +140,13 @@ if(endpoint&&previous.length){
 }
 
 const show=(message,bad=false)=>{status.textContent=message;status.classList.toggle('bad',bad);status.hidden=false};
-window.addEventListener("error",e=>{window.pcRecord("Error: "+(e.message||"resource load failed"));show("Error: "+(e.message||"resource load failed"),true);});
+window.addEventListener("error",e=>{
+ const message=sanitize(e.error?.message||e.message||"resource load failed");
+ const stack=sanitize(e.error?.stack||"");
+ window.pcRecord("Error: "+message);
+ if(stack)window.pcRunEvent?.("stack",stack,true);
+ show("Error: "+message,true);
+});
 window.addEventListener('unhandledrejection',e=>{window.pcRecord('Rejected: '+String(e.reason?.message||e.reason));show('Error: '+String(e.reason?.message||e.reason),true);});
 async function boot(){
  if(!crossOriginIsolated){
@@ -157,8 +163,8 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ('+(window.pcMem1792?'1.61':window.pcCompactMemory?'2.00':'2.31')+' GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=93';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=93');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=94';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=94');
  // V78: block iOS Safari/Edge long-press copy menu and pinch/double-tap zoom on gamepad controls
  const pad=document.querySelector('#pcPad');
  if(pad){

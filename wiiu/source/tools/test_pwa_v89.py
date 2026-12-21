@@ -36,7 +36,7 @@ try:
           }
           return [dims,new URL(location).searchParams.get('profile'),navigator.serviceWorker.controller.scriptURL]
         }""")
-        assert result[0]==[[192,192],[512,512],[180,180]] and result[1]=="smooth" and result[2].endswith("/coi-sw.js"),result
+        assert result[0]==[[192,192],[512,512],[180,180]] and result[1]=="safe" and result[2].endswith("/coi-sw.js"),result
         print("PASS shared-memory isolation, existing service worker, manifest start and icon sizes",result)
         browser.close()
 finally:

@@ -26,6 +26,9 @@ def run(browser, profile, case, limits, expected):
             js = path.read_text(encoding="utf8")
             js = js.replace("forceInterpreter:true","forceInterpreter:false")
             js = js.replace("Play pressed: 66 kB homebrew","Play pressed")
+            if profile=="safe" and case!="nojit":
+                # Exercise legacy gated JIT only on the isolated test origin.
+                js = js.replace('const noJit = preset==="safe" || ', 'const noJit = ')
             if profile=="smooth":
                 js = js.replace('name:"PocketConsole controller test"', 'name:"PocketConsole controller test",titleId:"00050000abcdef89"')
             # The demo has no Latte pipeline load. Exercise the same real
@@ -40,7 +43,7 @@ def run(browser, profile, case, limits, expected):
         route.fulfill(path=path, headers=headers)
 
     page.route("**/*", serve)
-    page.goto(BASE+"?profile="+profile+"&v=93"+("&nojit" if case=="nojit" else ""))
+    page.goto(BASE+"?profile="+profile+"&v=94")
     page.wait_for_function("window.pcShortReport && document.querySelector('#pcLastStage').textContent.includes('Game library loaded')")
     page.locator("#pcDemo").click(force=True)
     # Sample both safe profiles after 90 emulated frames for a heap comparison.
@@ -54,7 +57,7 @@ def run(browser, profile, case, limits, expected):
     print("workers",case,len(page.workers),flush=True)
     packet = json.loads(page.evaluate("pcShortReport()")[8:])
     jit = packet["jit"]
-    assert packet["v"] == "93" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
+    assert packet["v"] == "94" and not errors and not packet["firstFault"], (errors, packet["firstFault"])
     assert packet["actualConfig"]["drawdoneSync"] is False
     assert not jit["failed"], jit
     if profile=="smooth":
@@ -70,7 +73,7 @@ def run(browser, profile, case, limits, expected):
         return
     if case=="nojit":
         assert jit["gate"]["phase"]=="off"
-        assert not packet["actualConfig"]["jit"]
+        assert not packet["actualConfig"]["jit"] and not packet["actualConfig"]["loadPace"]
         assert jit["modules"] == jit["jumpPages"] == jit["jumpKiB"] == 0
         print("PASS",profile,case,packet["peaks"],flush=True)
         page.close()

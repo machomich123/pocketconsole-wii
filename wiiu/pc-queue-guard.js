@@ -10,7 +10,12 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     probe.elapsed = Math.round(now - probe.start);
     Module["print"]?.("[PCPROFILE] " + JSON.stringify({kind:"drawProbe",profile:probe}));
   }
+  // Limit outstanding submissions before the first render pass draw.
+  // Keep the normal budget once the game starts drawing.
+  let booting=typeof Module!=="undefined" && !!Module.pcLazyShader;
+  let bootWaits=0,firstDrawFrame=null;
   function skipDraw(indexed) {
+    if(booting){booting=false;firstDrawFrame=frames();}
     if (probe?.phase !== "active" && probe?.phase !== "skipping") return false;
     const now = performance.now();
     if (frames() - probe.firstFrame >= 3 || now - probe.start >= 8000 || lost) {
@@ -97,11 +102,12 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     return result;
   };
 
-  function drain(minimum = limit) {
+  function drain(minimum = booting ? Math.min(4,limit) : limit) {
     if (disabled || submitted - completed < minimum) return;
     if (acquired) { skipped++; return; }
     if (pending) return pending.promise;
     const serial = submitted;
+    if(booting)bootWaits++;
     waits++;
     let release;
     const promise = new Promise(resolve => { release = resolve; });
@@ -174,6 +180,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }
