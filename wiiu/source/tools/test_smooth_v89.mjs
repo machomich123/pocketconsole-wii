@@ -102,3 +102,21 @@ assert.equal(phases.phaseSamples,2);
 assert.equal(phases.peakPhase,4);
 assert.equal(phases.peakCount,2);
 console.log("PASS sustained 64-frame pattern excludes GPU waiting and new pipelines");
+
+const probe=new SharedArrayBuffer(52);
+const timing=new Int32Array(probe);
+const solo=createPresenter(device,{probe});
+solo.configure(canvas,{});
+for(let frame=1;frame<=600;frame++){
+ if(frame===10)Atomics.store(timing,12,1);
+ clock+=(frame%64===25)?170:17;
+ solo.acquire(canvas,frame);
+ solo.release(frame);
+}
+const window=solo.intervals().raceCheck;
+assert.equal(window.firstFrame,10);
+assert.equal(window.frames,512);
+assert.equal(window.longGaps,8);
+assert.equal(window.phaseCounts[25],8);
+assert.equal(window.done,true);
+console.log("PASS race marker isolates exactly 512 intervals and preserves the 64-frame phase");

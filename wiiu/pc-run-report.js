@@ -1,6 +1,6 @@
 // Local, bounded run recorder. Never records file bytes or general keyboard input.
 const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1", HISTORY="pc.wiiu.history.v1";
-const FLAGS=["profile","prof","nofastyield","norg11","mem1792","microcache","ultralow","mipdrop","texpool","colorprobe","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","retireafterfence"];
+const FLAGS=["profile","prof","racecheck","nofastyield","norg11","mem1792","microcache","ultralow","mipdrop","texpool","colorprobe","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","retireafterfence"];
 const MAX=250;
 let prior=null,older=null;try{prior=JSON.parse(localStorage.getItem(KEY)||"null");older=JSON.parse(localStorage.getItem(PREV)||"null")}catch{}
 try{const e=JSON.parse(localStorage.getItem(EMERGENCY)||"null");if(prior&&e?.started===prior.started){prior.emergency=e;prior.peaks={...prior.peaks,...e.peaks};}}catch{}
@@ -62,6 +62,24 @@ function freezeSample(){
 }
 // Sample shared native state from the UI thread only when a renderer frame runs late.
 let probeBuffer=null,probeView=null,probeFrame=0,probeSamples=null,nextProbe=null;
+let raceCheckDump=null;
+window.pcStartRaceCheck=buffer=>{
+ if(!run||run.state!=="running")return;
+ const shared=new Int32Array(buffer);
+ if(shared.length<13)return;
+ raceCheckDump=null;
+ const id=Atomics.add(shared,12,1)+1;
+ event("raceCheckStart",{id,label:"time-trial-no-cpu",frame:Atomics.load(shared,0)},true);
+ const button=document.querySelector("#pcRaceCheck");
+ const status=document.querySelector("#pcRaceCheckStatus");
+ if(button)button.disabled=true;
+ if(status){status.hidden=false;status.textContent="Måler Time Trial …";}
+};
+window.pcRaceThreads=line=>{
+ if(!raceCheckDump||performance.now()-raceCheckDump.requestAt>1600||raceCheckDump.lines.length>=48)return;
+ raceCheckDump.lines.push([Math.round(performance.now()-base),safe(line)]);
+ return true;
+};
 function sampleFrameGap(){
  if(!run||run.state!=="running"||document.visibilityState!=="visible"||!window.pcFrameProbe)return;
  if(probeBuffer!==window.pcFrameProbe){
@@ -98,6 +116,12 @@ function sampleFrameGap(){
  const active=(begin,end)=>mark(begin)&&mark(begin)!==mark(end)&&
   (!mark(end)||((mark(begin)-mark(end))|0)>0)?elapsed(mark(begin)):null;
  const pending=mark(9);
+ if(mark(12)&&!raceCheckDump&&gap>=120&&gap<=250&&zone===1&&!pending&&
+    active(2,3)===null&&active(6,7)===null&&typeof window.pcRequestRaceThreads==="function"){
+  raceCheckDump={requestAt:performance.now(),frame,gap,lines:[]};
+  checkpoint("raceCheckThreads",raceCheckDump);
+  try{window.pcRequestRaceThreads();}catch{}
+ }
  probeSamples.push([Math.round(performance.now()-base),gap,zone,active(2,3),
   pending?elapsed(mark(4)):null,pending,active(6,7),mark(8),mark(10),elapsed(mark(11))]);
  // Keep the samples in memory. The existing recorder persists them on its next tick.
@@ -107,7 +131,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"114",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"115",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -219,6 +243,19 @@ window.pcRunGpu=(kind,gpu)=>{
   run.emergency={...run.emergency,timeline:{data:timeline}};
   checkpoint("gpuBurst",gpu);return;}
  if(kind==="gpuActivity"){
+  const check=gpu.intervals?.raceCheck;
+  if(check){
+   const status=document.querySelector("#pcRaceCheckStatus");
+   if(status){
+    status.hidden=false;
+    status.textContent=check.done?"Time Trial målt · loggen kan lastes opp":
+      "Måler Time Trial · "+check.frames+"/"+check.target+" bilder";
+   }
+   if(check.done){
+    const button=document.querySelector("#pcRaceCheck");
+    if(button)button.disabled=false;
+   }
+  }
   if(gpu.lazy && freezeLastFrame>=3800){
     run.raceStart??=gpu.lazy;
     perf.raceCompiles=gpu.lazy.count-run.raceStart.count;

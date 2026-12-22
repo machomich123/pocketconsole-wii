@@ -10,6 +10,14 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   const slow=[];
   const phaseCounts=new Uint32Array(64);
   let phaseSamples=0;
+  let raceCheck=null;
+  const raceTarget=512;
+  function raceSummary(){
+    if(!raceCheck)return null;
+    const {id,firstFrame,frames,totalMs,maxMs,longGaps,phases}=raceCheck;
+    return {id,firstFrame,frames,target:raceTarget,totalMs,maxMs,longGaps,
+      done:frames>=raceTarget,phaseCounts:Array.from(phases)};
+  }
   function phaseSummary(){
     let peakPhase=0;
     for(let i=1;i<phaseCounts.length;i++){
@@ -33,7 +41,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
       if(n>=count*.95 && p95===null)p95=ms;
       if(n>=count*.99){p99=ms;break;}
     }
-    return {count,p95,p99,stalls,maxStallMs:worst,period64:phaseSummary(),
+    return {count,p95,p99,stalls,maxStallMs:worst,period64:phaseSummary(),raceCheck:raceSummary(),
       slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
@@ -85,8 +93,20 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
       }
       const canvasMs=Math.round((globalThis.performance?.now()??now)-now);
       const gpuCalls=typeof pcFreezeTrack==="undefined"?null:pcFreezeTrack?.takeFrame();
+      const raceId=shared?.length>=13?Atomics.load(shared,12):0;
+      if(raceId>0&&raceId!==raceCheck?.id){
+        raceCheck={id:raceId,firstFrame:stats.presented,frames:0,totalMs:0,maxMs:0,
+          longGaps:0,phases:new Uint16Array(64)};
+      }
+      const measuring=raceCheck&&raceCheck.frames<raceTarget&&stats.presented>raceCheck.firstFrame;
       if(previous){
         const gap=Math.round(now-previous);
+        if(measuring){
+          raceCheck.frames++;
+          raceCheck.totalMs+=gap;
+          raceCheck.maxMs=Math.max(raceCheck.maxMs,gap);
+          if(gap>=100)raceCheck.longGaps++;
+        }
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
         count++;
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
@@ -97,6 +117,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
           if(gap<=250 && compiles===0 && pace===0 && wait.queueMs+wait.browserMs+canvasMs<=10){
             phaseCounts[stats.presented%64]++;
             phaseSamples++;
+            if(measuring)raceCheck.phases[stats.presented%64]++;
           }
           slow.push([stats.presented,gap,compiles,pace,Math.round(wait.queueMs),Math.round(wait.browserMs),canvasMs,...(gpuCalls||[null,null,null])]);
           if(slow.length>12)slow.shift();
