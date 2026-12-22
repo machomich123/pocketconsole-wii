@@ -43,7 +43,7 @@ if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTr
 // Independent UI-side snapshot of renderer state. A stalled worker cannot hide the shared marker.
 const freezeOps=['idle','texture','view','bindGroup','pipelineSync','pipelineAsync','submit','copy','pass','finish','map','upload','shader','buffer','drawBatch'];
 let freezeCore={},freezeLastFrame=null,freezeProgressAt=0,freezePrevious=false,freezeLastSave=0,freezeWorkerAt=0;
-function resetFreeze(){freezeCore={};freezeLastFrame=null;freezeProgressAt=performance.now();freezePrevious=false;freezeLastSave=0;freezeWorkerAt=0;window.pcFreezeShared=null;window.pcZoneAddress=0;}
+function resetFreeze(){freezeCore={};freezeLastFrame=null;freezeProgressAt=performance.now();freezePrevious=false;freezeLastSave=0;freezeWorkerAt=0;window.pcFreezeShared=null;window.pcFrameProbe=null;window.pcZoneAddress=0;}
 window.pcFreezeCore=line=>{const key=line.match(/^\[(?:WebGPU|Cemu)\] (readback forced|gpu thread waits|fiber sched lock waits|fiber sched lock held|fiber switches\/s|guest thread busy|ms\/s:|cp ops)/)?.[1];if(key)freezeCore[key]={ms:Math.round(performance.now()-base),line:safe(line)};};
 function freezeSample(){
  const pulse=performance.now();
@@ -60,10 +60,44 @@ function freezeSample(){
  if(flagged!==freezePrevious||now-freezeLastSave>2000){checkpoint('freezeMain',value);if(flagged)checkpoint('lastFreeze',value);freezeLastSave=now;freezePrevious=flagged;}
  const el=document.querySelector('#pcFreezeStatus');if(el){el.hidden=!flagged;el.textContent=flagged?'No frame progress '+Math.floor(idle/1000)+'s · Last opp logg':'';}
 }
+// Sample shared native state from the UI thread only when a renderer frame runs late.
+let probeBuffer=null,probeView=null,probeFrame=0,probeSamples=null,nextProbe=null;
+function sampleFrameGap(){
+ if(!run||run.state!=="running"||document.visibilityState!=="visible"||!window.pcFrameProbe)return;
+ if(probeBuffer!==window.pcFrameProbe){
+  probeBuffer=window.pcFrameProbe;
+  probeView=new Int32Array(probeBuffer);
+  probeFrame=0;
+  probeSamples=null;
+ }
+ const frame=Atomics.load(probeView,0);
+ const stamp=Atomics.load(probeView,1);
+ if(frame!==probeFrame){
+  probeFrame=frame;
+  probeSamples=null;
+ }
+ const gap=((Date.now()|0)-stamp)>>>0;
+ if(!frame||!stamp||gap<80||probeSamples?.length>=12)return;
+ let zone=null;
+ const address=window.pcZoneAddress,heap=window.cemu?.HEAPU8;
+ if(address&&heap&&address+4<=heap.byteLength){
+  try{zone=Atomics.load(new Int32Array(heap.buffer,address,1),0)>>>0;}catch{}
+ }
+ if(!probeSamples){
+  probeSamples=[];
+  const tail=run.emergency?.frameGapProbe?.data?.windows?.slice(-79)||[];
+  tail.push({afterFrame:frame,samples:probeSamples});
+  nextProbe={columns:"msSinceRun msSincePresent nativeZone",windows:tail};
+ }
+ probeSamples.push([Math.round(performance.now()-base),gap,zone]);
+ // Keep the samples in memory. The existing recorder persists them on its next tick.
+ run.emergency??={started:run.started,peaks:run.peaks};
+ run.emergency.frameGapProbe={ms:Math.round(performance.now()-base),data:nextProbe};
+}
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"99",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"100",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -209,6 +243,7 @@ window.pcRunStop=()=>{if(run){persistHistory(true);run.state="stopped";event("st
 window.addEventListener("pagehide",()=>{event("pagehide",document.visibilityState,true)});
 document.addEventListener("visibilitychange",()=>{event("visibility",document.visibilityState,true)});
 setInterval(flush,2000);
+setInterval(sampleFrameGap,32);
 document.querySelector("#pcCopyRun").onclick=async()=>{flush();const report=JSON.stringify(window.pcRunReport());const out=document.querySelector("#pcTrace");out.hidden=false;out.textContent=report;try{await navigator.clipboard.writeText(report);document.querySelector("#pcReportStatus").textContent="Report copied. Paste it into ChatGPT.";}catch{document.querySelector("#pcReportStatus").textContent="Clipboard unavailable; select and copy the report below.";const r=document.createRange();r.selectNodeContents(out);getSelection().removeAllRanges();getSelection().addRange(r)}};
 
 

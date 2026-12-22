@@ -55,6 +55,7 @@ ALL_WORKER_FLAGS = [
     ("pcDrawProbe", "!!Module.pcDrawProbe"),
     ("pcQueueGuard", "!!Module.pcQueueGuard"),
     ("pcRetireAfterFence", "!!Module.pcRetireAfterFence"),
+    ("pcFrameProbe", "Module.pcFrameProbe||null"),
     ("pcFreezeShared", "Module.pcFreezeShared||null"),
     ("pcCaptureOps", "!!Module.pcCaptureOps"),
     ("pcBurstGuard", "!!Module[\"pcBurstGuard\"]"),
@@ -284,8 +285,11 @@ def main():
         s, count = re.subn(pattern, lambda _: prefix + replacement, s, count=1)
         assert count or replacement in s, f"Missing renderer yield {name}"
 
-    s = s.replace("pcPresenter=pcCreatePresenter(device);",
-                  'pcPresenter=pcCreatePresenter(device,{maxFps:Module["pcPresent30"]?30:0});')
+    s = re.sub(
+        r'pcPresenter=pcCreatePresenter\(device(?:,\{maxFps:[^}]+\})?\);',
+        'pcPresenter=pcCreatePresenter(device,{maxFps:Module["pcPresent30"]?30:0,probe:Module.pcFrameProbe});',
+        s,
+    )
 
     mjs_path.write_text(s, encoding="utf-8")
     # Syntax-check the resulting JS with node --check!

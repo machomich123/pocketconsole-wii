@@ -174,7 +174,9 @@ function pcInstallSwizzle(device){
    // Limit native pipeline bursts during a long frame, without pacing isolated draws.
    const frame=typeof pcPresenter==="undefined"?null:pcPresenter?.stats?.presented;
    if(frame!==paceFrame){paceFrame=frame;frameStartCompiled=compiled;}
+   const lastFrameAt=typeof pcPresenter==="undefined"?0:pcPresenter?.lastFrameAt?.();
    const pressure=Module.pcPressurePace && compiledBurst>=2 &&
+    lastFrameAt>0 && now-lastFrameAt>=100 &&
     (device.pcLiveTextureBytes?.()||0)>=120*1024*1024;
    const loading=(Module.pcLoadPace||pressure) && frame!=null &&
     compiled-frameStartCompiled>=2 && compiledBurst>=2;

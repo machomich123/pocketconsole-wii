@@ -1,6 +1,7 @@
 // Keep the render target valid across JSPI suspension. Cemu releases the
 // frame handle in SwapBuffers after submitting the final rendering commands.
-function pcCreatePresenter(device, {maxFps=0}={}) {
+function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
+  const shared = probe ? new Int32Array(probe) : null;
   const contexts = new WeakMap(), frames = new Map();
   const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0, displayed:0, displaySkipped:0 };
   // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
@@ -67,6 +68,10 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
         stats.displaySkipped++;
       }
       stats.presented++;
+      if(shared){
+        Atomics.store(shared,1,Date.now()|0);
+        Atomics.store(shared,0,stats.presented);
+      }
       const canvasMs=Math.round((globalThis.performance?.now()??now)-now);
       const gpuCalls=typeof pcFreezeTrack==="undefined"?null:pcFreezeTrack?.takeFrame();
       if(previous){
@@ -92,5 +97,5 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
     if (state) state.current = false;
     contexts.delete(ctx);
   }
-  return {configure,acquire,release,close,stats,intervals,addWait};
+  return {configure,acquire,release,close,stats,intervals,addWait,lastFrameAt:()=>previous};
 }
