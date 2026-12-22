@@ -1,13 +1,13 @@
-import {setupUpload} from "./pc-upload.js?v=104";
+import {setupUpload} from "./pc-upload.js?v=105";
 const start=document.querySelector("#start");
 const cancel=document.querySelector("#cancel");
 const upload=document.querySelector("#upload");
 const copy=document.querySelector("#copy");
 const out=document.querySelector("#out");
 const summary=document.querySelector("#summary");
-const key="pc.lab.v104";
+const key="pc.lab.v105";
 let run=null,stop=null;
-try{run=JSON.parse(localStorage.getItem(key)||"null");}catch{}
+try{run=JSON.parse(localStorage.getItem(key)||localStorage.getItem("pc.lab.v104")||"null");}catch{}
 if(run?.state==="running")run.state="interrupted";
 
 function show(){
@@ -17,7 +17,7 @@ function show(){
   upload.disabled=!run||running;
   copy.disabled=!run;
   const last=run?.rows.at(-1);
-  const labels={textures:"Teksturer",pipelines:"Pipelines",draw:"Tegning",mixed:"Samlet belastning",paced:"Samlet belastning med pauser",adapter:"Klargjør GPU"};
+  const labels={textures:"Teksturer",pipelines:"Pipelines",draw:"Tegning",mixed:"Samlet belastning",paced:"Samlet belastning med pauser",adapter:"Klargjør GPU",sustained:"Langtest med teksturer og bilder"};
   summary.textContent=running?(labels[last?.mode]||"Måler worker-respons"):
     ({done:"Test ferdig. Loggen er klar.",interrupted:"Testen ble avbrutt. Delresultatet er klart.",stopped:"Testen er stoppet. Delresultatet er klart.",error:"Testen feilet. Loggen er klar.",timeout:"Testen nådde tidsgrensen. Loggen er klar.",lost:"GPU-en ble utilgjengelig. Loggen er klar."}[run?.state]||"Klar");
   out.textContent=run?JSON.stringify(run,null,2):"";
@@ -37,11 +37,11 @@ copy.onclick=async()=>{
 cancel.onclick=()=>stop?.({type:"stopped"});
 start.onclick=()=>{
   if(stop)return;
-  run={build:"104",kind:"gpu-lab",started:new Date().toISOString(),state:"running",base:performance.now(),rows:[]};
+  run={build:"105",kind:"gpu-lab",started:new Date().toISOString(),state:"running",base:performance.now(),rows:[]};
   resetUpload();
   add({type:"running",device:{browser:navigator.userAgent,dpr:devicePixelRatio,width:screen.width,height:screen.height,isolated:crossOriginIsolated}});
   let worker,timer,done=false;
-  const deadline=setTimeout(()=>finish({type:"timeout"}),90000);
+  const deadline=setTimeout(()=>finish({type:"timeout"}),105000);
   function finish(row){
     if(done)return;
     done=true;
@@ -58,7 +58,7 @@ start.onclick=()=>{
   }
   stop=finish;
   try{
-    worker=new Worker("./gpu_lab.js?v=104");
+    worker=new Worker("./gpu_lab.js?v=105");
     worker.onmessage=({data})=>{
       if(["error","done","lost"].includes(data.type))finish(data);
       else if(!done){add(data);watchdog();}

@@ -37,6 +37,62 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
      timer=setTimeout(()=>reject(Error('GPU timeout')),20000);
    })]);}finally{clearTimeout(timer);}
  }
+ // Retain a bounded texture set while submitting ordinary draw and copy work.
+ // Report in chunks so an interrupted tab keeps the last completed interval.
+ async function sustained(){
+   const mode='sustained',period=1000/60,frames=384;
+   const phaseStart=performance.now();
+   const textures=[];
+   let last=phaseStart, batch=[], worst=0;
+   report({type:'start',mode,frames,textureBudgetMiB:114});
+   function texture(label,width,height,format,usage){
+     const resource=device.createTexture({label,size:[width,height],format,usage});
+     textures.push(resource);
+     return resource;
+   }
+   try{
+     const color=texture('Lab frame',1280,720,'rgba16float',17).createView();
+     const depth=texture('Lab depth',1280,720,'depth32float',16).createView();
+     const output=texture('Lab output',1280,720,'rgba16float',2);
+     const pipe=pipeline(0);
+     // Explicitly initialize one texture every four frames to exercise native allocation.
+     for(let frame=1;frame<=frames;frame++){
+       if(lost)throw Error('Device lost');
+       const before=performance.now();
+       let stagingView=null;
+       if(frame%4===1){
+         stagingView=texture('Lab retained',512,512,'rgba8unorm',16).createView();
+       }
+       const enc=device.createCommandEncoder();
+       if(stagingView){
+         enc.beginRenderPass({colorAttachments:[{view:stagingView,loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]}).end();
+       }
+       const pass=enc.beginRenderPass({colorAttachments:[{view:color,loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}],
+           depthStencilAttachment:{view:depth,depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'store'}});
+       pass.setPipeline(pipe);
+       pass.draw(3);
+       pass.end();
+       enc.copyTextureToTexture({texture:textures[0]},{texture:output},[1280,720,1]);
+       device.queue.submit([enc.finish()]);
+       const submitted=performance.now();
+       if(frame%8===0)await fence();
+       const fenced=performance.now();
+       const delay=Math.max(0,period-(fenced-before));
+       await new Promise(resolve=>setTimeout(resolve,delay));
+       const now=performance.now(),gap=Math.round(now-last);
+       last=now;
+       worst=Math.max(worst,gap);
+       batch.push([gap,Math.round(submitted-before),Math.round(fenced-submitted),
+         Math.round(now-fenced),Math.round(20*1280*720/1048576+textures.length-3)]);
+       if(frame%32===0){
+         report({type:'frameBatch',mode,firstFrame:frame-batch.length+1,
+           columns:'gapMs encodeSubmitMs fenceMs timerMs estimatedTextureMiB',rows:batch});
+         batch=[];
+       }
+     }
+     report({type:'pass',mode,frames,maxGapMs:worst,ms:Math.round(performance.now()-phaseStart)});
+   }finally{for(const resource of textures)resource.destroy();}
+ }
  try{for(const mode of modes) {
    report({type:'start',mode});
    const mixed=mode==='mixed'||mode==='paced',draw=mixed||mode==='draw';
@@ -80,7 +136,12 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
     if(error)throw Error(error.message);
     report({type:'pass',mode,textures:textures.length,bytes,pipelines:pipes.length,submits,maxPipelineMs:Math.round(maxPipelineMs),fenceMs:Math.round(fenceMs),ms:Math.round(performance.now()-start)});
    }finally{for(const t of textures)t.destroy();}
- }}finally{device.destroy();}
+ }
+ device.pushErrorScope('validation');
+ await sustained();
+ const error=await device.popErrorScope();
+ if(error)throw Error(error.message);
+ }finally{device.destroy();}
  return true;
 }
 
