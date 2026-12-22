@@ -2,11 +2,12 @@
 const src=fs.readFileSync(new URL("../../pc-soft-swizzle.js",import.meta.url),"utf8");
 let active=0,peak=0,started=0,finished=0,fences=0;const logs=[];
 const device={queue:{onSubmittedWorkDone(){fences++;return Promise.resolve()}},createShaderModule(d){return{d}},createRenderPipeline(d){return{d}},async createRenderPipelineAsync(d){started++;active++;peak=Math.max(peak,active);await new Promise(r=>setTimeout(r,2));active--;finished++;return{d,native:true}}};
-const ctx=vm.createContext({Module:{pcSerialCompile:true,pcLazyShader:true,pcPacedGpu:true,print:s=>logs.push(s)},performance,setTimeout,clearTimeout});vm.runInContext(src,ctx);ctx.pcInstallSwizzle(device);
+const ctx=vm.createContext({Module:{pcSerialCompile:true,pcRaceLoadSerial:true,pcLazyShader:true,pcPacedGpu:true,print:s=>logs.push(s)},performance,setTimeout,clearTimeout});vm.runInContext(src,ctx);ctx.pcInstallSwizzle(device);
 const desc={layout:{},vertex:{module:device.createShaderModule({code:"@group(0) @binding(0) var t: texture_2d<f32>;"})}};
 const all=await Promise.all(Array.from({length:14},()=>device.createRenderPipelineAsync(desc)));
 assert.equal(started,14);assert.equal(finished,14);assert.equal(peak,1);assert.equal(fences,0);assert.ok(all.every(p=>p.native));assert.ok(logs.some(l=>l.includes("serial compile end 3")));
 const rt=fs.readFileSync(new URL("../../build/cemu_web-mobile.js",import.meta.url),"utf8");assert.ok(rt.includes('pcSerialCompile:!!Module["pcSerialCompile"]'));assert.ok(rt.includes('Module["pcSerialCompile"]=!!msgData.pcSerialCompile;'));
 assert.equal(device.pcPipelineCost().nativeRequests,14);
 assert.equal(device.pcPipelineCost().nativeCompleted,14);
+assert.equal(device.pcPipelineCost().serialBatchPauses,3);
 console.log("PASS 14 real asynchronous pipeline calls serialized, no fence waits or dropped requests, worker flags wired");

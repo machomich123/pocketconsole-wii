@@ -44,6 +44,7 @@ ALL_WORKER_FLAGS = [
     ("pcLeanShaders", "!!Module[\"pcLeanShaders\"]"),
     ("pcShaderTrace", "!!Module[\"pcShaderTrace\"]"),
     ("pcAttachmentFix", "!!Module[\"pcAttachmentFix\"]"),
+    ("pcRaceLoadSerial", "!!Module.pcRaceLoadSerial"),
     ("pcSerialCompile", "!!Module[\"pcSerialCompile\"]"),
     ("pcBindingFix", "!!Module[\"pcBindingFix\"]"),
     ("pcViewless", "!!Module[\"pcViewless\"]"),

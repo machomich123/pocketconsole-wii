@@ -291,7 +291,9 @@ function pcInstallSwizzle(device){
     const result=await make();
     nativeCompleted++;
     nativeElapsedMs+=performance.now()-before;
-    await new Promise(r=>setTimeout(r,8));
+    const pauseMs=Module.pcRaceLoadSerial && nativeCompleted%4===0 ? 48 : 8;
+    if(pauseMs===48)cost.serialBatchPauses=(cost.serialBatchPauses||0)+1;
+    await new Promise(r=>setTimeout(r,pauseMs));
     if(n<=3||n%25===0)log("serial compile end "+n);
     return result;
    });
