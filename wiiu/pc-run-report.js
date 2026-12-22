@@ -33,12 +33,12 @@ function freezeSample(){
  const worker=a&&get(11)?{heartbeatAge:age(4),active:freezeOps[get(0)]||String(get(0)),activeMs:get(0)?age(1):null,last:freezeOps[get(2)]||String(get(2)),lastAge:age(3),waitId:get(5)||null,waitMs:get(5)?age(6):null,submits:get(7),completedThrough:get(8),fenceMs:age(9),fenceSerial:get(10)||null}:null;
  const value={flagged,visible,idleMs:idle,zone,worker,statsAge:run.emergency?.stats?Math.round(now-base-run.emergency.stats.ms):null,workerReportAge:freezeWorkerAt?Math.round(now-freezeWorkerAt):null,core:{...freezeCore}};
  if(flagged!==freezePrevious||now-freezeLastSave>2000){checkpoint('freezeMain',value);if(flagged)checkpoint('lastFreeze',value);freezeLastSave=now;freezePrevious=flagged;}
- const el=document.querySelector('#pcFreezeStatus');if(el){el.hidden=!flagged;el.textContent=flagged?'No frame progress '+Math.floor(idle/1000)+'s ? Copy short log':'';}
+ const el=document.querySelector('#pcFreezeStatus');if(el){el.hidden=!flagged;el.textContent=flagged?'No frame progress '+Math.floor(idle/1000)+'s · Last opp logg':'';}
 }
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"96",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"97",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}

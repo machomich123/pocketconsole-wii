@@ -22,7 +22,7 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
       if(n>=count*.99){p99=ms;break;}
     }
     return {count,p95,p99,stalls,maxStallMs:worst,
-      slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs",slow:slow.slice()};
+      slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
@@ -67,6 +67,8 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
         stats.displaySkipped++;
       }
       stats.presented++;
+      const canvasMs=Math.round((globalThis.performance?.now()??now)-now);
+      const gpuCalls=typeof pcFreezeTrack==="undefined"?null:pcFreezeTrack?.takeFrame();
       if(previous){
         const gap=Math.round(now-previous);
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
@@ -74,7 +76,7 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){
           const cost=device.pcPipelineCost?.();
-          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs)]);
+          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs),canvasMs,...(gpuCalls||[null,null,null])]);
           if(slow.length>12)slow.shift();
         }
       }

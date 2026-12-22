@@ -130,7 +130,7 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
       if(n>=count*.99){p99=ms;break;}
     }
     return {count,p95,p99,stalls,maxStallMs:worst,
-      slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs",slow:slow.slice()};
+      slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
@@ -175,6 +175,8 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
         stats.displaySkipped++;
       }
       stats.presented++;
+      const canvasMs=Math.round((globalThis.performance?.now()??now)-now);
+      const gpuCalls=typeof pcFreezeTrack==="undefined"?null:pcFreezeTrack?.takeFrame();
       if(previous){
         const gap=Math.round(now-previous);
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
@@ -182,7 +184,7 @@ function pcCreatePresenter(device, {maxFps=0}={}) {
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){
           const cost=device.pcPipelineCost?.();
-          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs)]);
+          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs),canvasMs,...(gpuCalls||[null,null,null])]);
           if(slow.length>12)slow.shift();
         }
       }
@@ -528,7 +530,26 @@ function pcMakeFreezeTracker(shared,emit,clock=()=>Date.now(),schedule=setInterv
  function mark(op,start){put(1,start);put(0,op);}
  function enter(name,detail){const old=active;active={name,at:clock(),detail};mark(codes[name]||0,stamp());counts[name]=(counts[name]||0)+1;return old;}
  function leave(old,name){put(2,codes[name]||0);put(3,stamp());active=old;mark(old?codes[old.name]||0:0,old?old.at:0);}
- function op(name,detail,fn){const old=enter(name,detail);try{return fn()}finally{leave(old,name)}}
+ let frameTotal=0, frameMax=0, frameOp=null;
+ function op(name,detail,fn){
+  const outer=active;
+  const start=clock();
+  const old=enter(name,detail);
+  try{return fn()}finally{
+   leave(old,name);
+   if(!outer){
+    const ms=age(start);
+    frameTotal+=ms;
+    if(ms>frameMax){frameMax=ms;frameOp=name;}
+   }
+  }
+ }
+ function takeFrame(){
+  const stats=[frameTotal,frameMax,frameOp];
+  frameTotal=frameMax=0;
+  frameOp=null;
+  return stats;
+ }
  function remember(v){recent.push(v);if(recent.length>8)recent.shift();}
  function startFuture(id,kind,detail){const f={id,kind,detail,at:clock(),phase:'native-pending'};pending.set(id,f);}
  function nativeDone(id,status){const f=pending.get(id);if(f){f.phase='callback';f.status=status;f.nativeMs=age(f.at);}}
@@ -562,7 +583,7 @@ function pcMakeFreezeTracker(shared,emit,clock=()=>Date.now(),schedule=setInterv
    batch=[];part=0;
  }
  put(11,1);put(4,stamp());schedule(heartbeat,1000);
- return {op,startFuture,nativeDone,finishFuture,waitBegin,waitEnd,submitted,fenceBegin,fenceEnd,snapshot,heartbeat,capture,flushCapture};
+ return {op,takeFrame,startFuture,nativeDone,finishFuture,waitBegin,waitEnd,submitted,fenceBegin,fenceEnd,snapshot,heartbeat,capture,flushCapture};
 }
 function pcInstallFreezeTracker(device,track,capture){
  const wrapped=new WeakMap(),ids=new WeakMap();let next=0;
