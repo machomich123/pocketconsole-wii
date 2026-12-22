@@ -18,3 +18,19 @@ await guard.drain();
 assert.equal(guard.stats().completed,12);
 assert.equal(guard.stats().bootWaits,1);
 console.log("PASS startup queue limit returns to eight on first draw");
+
+const installLarge=vm.runInNewContext(source+"\npcInstallQueueGuard",{
+ Module:{pcLargeAllocationPace:true},performance,setTimeout,clearTimeout
+});
+const guarded=installLarge({
+ queue:{submit(){},onSubmittedWorkDone:async()=>{}},
+ lost:new Promise(()=>{})
+});
+const large={format:"rgba8unorm",size:{width:2048,height:1024},dimension:"2d"};
+assert.equal(await guarded.texture(large,17),17);
+assert.equal(guarded.stats().largeLoadStarts,1);
+assert.equal(guarded.stats().byteBreaks,1);
+guarded.acquire();
+assert.equal(guarded.texture(large,18),undefined);
+assert.equal(guarded.stats().byteBreaks,1);
+console.log("PASS large allocations reopen load pacing outside an acquired canvas frame");
