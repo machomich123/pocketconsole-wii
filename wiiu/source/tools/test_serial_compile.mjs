@@ -7,4 +7,6 @@ const desc={layout:{},vertex:{module:device.createShaderModule({code:"@group(0) 
 const all=await Promise.all(Array.from({length:14},()=>device.createRenderPipelineAsync(desc)));
 assert.equal(started,14);assert.equal(finished,14);assert.equal(peak,1);assert.equal(fences,0);assert.ok(all.every(p=>p.native));assert.ok(logs.some(l=>l.includes("serial compile end 3")));
 const rt=fs.readFileSync(new URL("../../build/cemu_web-mobile.js",import.meta.url),"utf8");assert.ok(rt.includes('pcSerialCompile:!!Module["pcSerialCompile"]'));assert.ok(rt.includes('Module["pcSerialCompile"]=!!msgData.pcSerialCompile;'));
+assert.equal(device.pcPipelineCost().nativeRequests,14);
+assert.equal(device.pcPipelineCost().nativeCompleted,14);
 console.log("PASS 14 real asynchronous pipeline calls serialized, no fence waits or dropped requests, worker flags wired");

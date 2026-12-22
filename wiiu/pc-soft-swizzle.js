@@ -143,11 +143,11 @@ function pcInstallSwizzle(device){
  let deferred=0,compiled=0,compiling=0;
  const cost={count:0,createMs:0,maxCreateMs:0,pauses:0,paceMs:0,maxPaceMs:0};
  device.pcPipelineCounters=cost;
- device.pcPipelineCost=()=>({...cost,nativeModules:nativeCache.size,nativeCreated,nativeHits,nativeEvictions,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
+ device.pcPipelineCost=()=>({...cost,nativeRequests,nativeCompleted,nativeElapsedMs:Math.round(nativeElapsedMs),nativeModules:nativeCache.size,nativeCreated,nativeHits,nativeEvictions,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
- let nativeTail=Promise.resolve(),nativeRequests=0;
+ let nativeTail=Promise.resolve(),nativeRequests=0,nativeCompleted=0,nativeElapsedMs=0;
  let lastDrain={textures:0,bytes:0},drains=0;
  async function drain(){
   if(!Module.pcBurstGuard||!device.pcGpuPressure)return;
@@ -261,7 +261,11 @@ function pcInstallSwizzle(device){
    const n=++nativeRequests;
    const job=nativeTail.then(async()=>{
     if(n<=3||n%25===0)log("serial compile begin "+n);
-    await drain();const result=await make();
+    await drain();
+    const before=performance.now();
+    const result=await make();
+    nativeCompleted++;
+    nativeElapsedMs+=performance.now()-before;
     await new Promise(r=>setTimeout(r,8));
     if(n<=3||n%25===0)log("serial compile end "+n);
     return result;
