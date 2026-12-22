@@ -7,6 +7,11 @@ function pcCreatePresenter(device) {
   const bins=new Uint32Array(1101);
   let previous=0, count=0, stalls=0, worst=0;
   const slow=[];
+  const wait = {queueMs:0, browserMs:0};
+  function addWait(queueMs, browserMs) {
+    wait.queueMs += queueMs;
+    wait.browserMs += browserMs;
+  }
   let lastLazy=0,lastPace=0;
   function intervals(){
     let n=0,p95=null,p99=null;
@@ -17,7 +22,7 @@ function pcCreatePresenter(device) {
       if(n>=count*.99){p99=ms;break;}
     }
     return {count,p95,p99,stalls,maxStallMs:worst,
-      slowColumns:"presented gapMs lazyDelta paceMs",slow:slow.slice()};
+      slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
     ctx.configure({...cfg, usage:(cfg.usage || 16) | 2}); // COPY_DST
@@ -61,7 +66,7 @@ function pcCreatePresenter(device) {
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){
           const cost=device.pcPipelineCost?.();
-          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace]);
+          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs)]);
           if(slow.length>12)slow.shift();
         }
       }
@@ -69,6 +74,7 @@ function pcCreatePresenter(device) {
         lastLazy=device.pcPipelineCounters.count;lastPace=Math.round(device.pcPipelineCounters.paceMs);
       }
       previous=now;
+      wait.queueMs=wait.browserMs=0;
     } catch (error) { stats.errors++; throw error; }
   }
   function close(ctx) {
@@ -76,5 +82,5 @@ function pcCreatePresenter(device) {
     if (state) state.current = false;
     contexts.delete(ctx);
   }
-  return {configure,acquire,release,close,stats,intervals};
+  return {configure,acquire,release,close,stats,intervals,addWait};
 }

@@ -245,7 +245,41 @@ def main():
         s, count=1
     )
     if n == 0:
-        assert 'function __asyncjs__wgr_yield_vsync(){return Asyncify.handleAsync(async()=>{const guardWait=pcQueueGuard?.drain()' in s, "Failed to patch yield_vsync"
+        assert 'function __asyncjs__wgr_yield_vsync(){return pcRenderYield(true)}' in s or 'function __asyncjs__wgr_yield_vsync(){return Asyncify.handleAsync(async()=>{const guardWait=pcQueueGuard?.drain()' in s, "Failed to patch yield_vsync"
+
+    # Share a worker-local channel across renderer yields and time each wait.
+    yield_helper = """function pcRenderYield(vsync) {
+      return Asyncify.handleAsync(async () => {
+        const start = performance.now();
+        const pending = pcQueueGuard?.drain();
+        if (pending) await pending;
+        const queueDone = performance.now();
+        if (vsync && typeof requestAnimationFrame === "function") {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        } else {
+          await new Promise(resolve => {
+            const shared = pcRenderYield.channel ??= new MessageChannel();
+            const channel = shared.port1.onmessage ? new MessageChannel() : shared;
+            channel.port1.onmessage = () => {
+              channel.port1.onmessage = null;
+              if (channel !== shared) {
+                channel.port1.close();
+                channel.port2.close();
+              }
+              resolve();
+            };
+            channel.port2.postMessage(0);
+          });
+        }
+        pcPresenter?.addWait(queueDone - start, performance.now() - queueDone);
+      });
+    }"""
+    for name, vsync in (("wgr_yield", "false"), ("wgr_yield_vsync", "true")):
+        pattern = rf'function __asyncjs__{name}\(\)\{{return Asyncify\.handleAsync\(async\(\)=>\{{[^\n]*?\}}\)\}}(?=__asyncjs__{name}\.sig)'
+        replacement = f"function __asyncjs__{name}(){{return pcRenderYield({vsync})}}"
+        prefix = yield_helper + "\n" if name == "wgr_yield" else ""
+        s, count = re.subn(pattern, lambda _: prefix + replacement, s, count=1)
+        assert count or replacement in s, f"Missing renderer yield {name}"
 
     mjs_path.write_text(s, encoding="utf-8")
     # Syntax-check the resulting JS with node --check!

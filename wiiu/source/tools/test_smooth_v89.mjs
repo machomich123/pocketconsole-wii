@@ -70,6 +70,6 @@ present();
 for(let i=0;i<15;i++){clock+=125;cost.count+=3;cost.paceMs+=48;present()}
 const summary=presenter.intervals();
 assert.equal(summary.slow.length,12);
-assert.deepEqual([...summary.slow.at(-1)],[16,125,3,48]);
+assert.deepEqual([...summary.slow.at(-1)],[16,125,3,48,0,0]);
 assert.equal(summary.stalls,0);
 console.log("PASS slow frame history synchronized with pipeline counts and pacing");
