@@ -1,14 +1,24 @@
-import {setupUpload} from "./pc-upload.js?v=111";
-import "./pc-run-report.js?v=111";
-import {progressFor} from "./pc-progress.js?v=111";
+import {setupUpload} from "./pc-upload.js?v=112";
+import "./pc-run-report.js?v=112";
+import {progressFor} from "./pc-progress.js?v=112";
+function shouldRecoverScheduler(query,previous){
+ return query.get("profile")==="safe" && query.has("nofastyield") &&
+  previous?.state==="interrupted" && previous.actualConfig?.fastYield===false;
+}
 const status=document.querySelector("#pcCompat");
 const q=new URLSearchParams(location.search);
+const recovered=window.pcRunReport?.().previous;
+const recoveredScheduler=shouldRecoverScheduler(q,recovered);
+if(recoveredScheduler){
+ q.delete("nofastyield");
+ history.replaceState(history.state,"","?"+q+location.hash);
+}
 const profile=q.get("profile");
 if(profile==="smooth"||profile==="safe"||profile==="medium"){
  const flags="mem1792 microcache mipdrop texpool surface41 transfer stagedmem gentlemem gpucompat raceprofile mobilelimits softswizzle lowmem lazyshader pacedgpu leanshaders attachmentfix nodrawsync queueguard";
  for(const flag of flags.split(" ")) q.set(flag,"");
  q.set("pool","1");
- q.set("v","111");
+ q.set("v","112");
  history.replaceState(history.state,"","?"+q+location.hash);
 }
 const mobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
@@ -163,13 +173,14 @@ async function boot(){
  if(!navigator.storage?.getDirectory)missing.push('OPFS');
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ('+(window.pcMem1792?'1.61':window.pcCompactMemory?'2.00':'2.31')+' GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
- await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=111';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=111');
+ await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=112';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
+ await import('./app.js?pc=112');
  // V78: block iOS Safari/Edge long-press copy menu and pinch/double-tap zoom on gamepad controls
  const pad=document.querySelector('#pcPad');
  if(pad){
   for(const ev of ['contextmenu','selectstart','gesturestart','gesturechange','dblclick'])pad.addEventListener(ev,e=>e.preventDefault(),{passive:false});
  }
+ if(recoveredScheduler)window.pcRecord("Recovered: restored normal Cemu scheduling after interrupted test");
  window.pcRecord('Game library loaded');
 }
 boot().catch(e=>{window.pcRecord('Startup failed: '+e.message);show('Startup failed: '+e.message,true);});
