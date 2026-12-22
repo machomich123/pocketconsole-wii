@@ -56,7 +56,7 @@ const DEFAULTS = {
   audioChannels: "stereo",
   overlayPos: "off",
   overlayColor: "#ffffff",
-  overlayScale: "108",
+  overlayScale: "109",
   ovFps: true,
   ovDraws: false,
   ovCpu: true,
@@ -491,6 +491,22 @@ async function importFolder() {
 
 let importingWua = false;
 let pcLocalFile=null,pcLocalBase=null,pcLocalToken=null,pcRegistering=null;
+const savedGameKey="pc.wiiu.savedGame.v1";
+function pcSelectSaved(archiveName=null){
+ let savedPath=null;
+ try{savedPath=localStorage.getItem(savedGameKey);}catch{}
+ const game=library.find(item=>{
+  const entry=item.base?.e;
+  return entry?.source==="opfs" &&
+    (archiveName ? entry.archiveName===archiveName : entry.launchPath===savedPath);
+ });
+ if(!game)return false;
+ select(game.key);
+ document.querySelector("#pcPlay").disabled=false;
+ document.querySelector("#pcGameStorage").textContent="Lagret på enheten · "+displayName(game);
+ try{localStorage.setItem(savedGameKey,game.base.e.launchPath);}catch{}
+ return true;
+}
 async function pcRegisterLocal(){
  if(pcRegistering)return pcRegistering;
  if(!pcLocalFile)throw Error('Select a local file first');
@@ -524,6 +540,8 @@ async function pcOpenLocal(file){
  const game=library.find(g=>g.base?.e?.gameUrl===pcLocalBase);
  if(!game)throw Error('Could not read game archive metadata');
  select(game.key);document.querySelector('#pcPlay').disabled=false;
+ document.querySelector('#pcSaveGame').hidden=typeof navigator.storage?.getDirectory!=="function";
+ document.querySelector('#pcGameStorage').textContent="";
  window.pcRecord?.('Ready: '+displayName(game)+' (direct file)');
  document.querySelector('#pcCompat').textContent='Ready: '+displayName(game)+' · local file, no upload or copy';
 }
@@ -534,19 +552,28 @@ function importWua() {
   $("wuaFileInput").click();
 }
 
-async function handleWuaImport(fileList) {
+async function handleWuaImport(fileList, saveLocally=false) {
   window.pcRecord?.("Import requested");
   if (running || importingWua || !fileList || !fileList.length) return;
   const files = [...fileList];
   importingWua = true;
   try {
-    if(!query.has("copyimport")){await pcOpenLocal(files[0]);return;}
+    if(!saveLocally && !query.has("copyimport")){await pcOpenLocal(files[0]);return;}
+    if(saveLocally){
+      document.querySelector("#pcGameStorage").textContent="Lagrer på enheten …";
+      document.querySelector("#pcSaveGame").disabled=true;
+      document.querySelector("#pcPlay").disabled=true;
+      // Use a fresh name so an interrupted copy cannot truncate a library file.
+      files[0]=new File([files[0]],crypto.randomUUID()+".wua",
+        {type:files[0].type,lastModified:files[0].lastModified});
+    }
     const needBytes = files.reduce((a, f) => a + (f.size || 0), 0);
     if (navigator.storage?.estimate && needBytes > 0) {
       try {
         const est = await navigator.storage.estimate();
         const free = (est.quota || 0) - (est.usage || 0);
         if (est.quota && needBytes > free) {
+          if(saveLocally)document.querySelector("#pcGameStorage").textContent="Ikke nok plass til å lagre spillet.";
           showDialog(
             t("import.wuaErrTitle"),
             `<p>${esc(t("import.quotaExceeded", { need: (needBytes / 1e9).toFixed(2), free: Math.max(0, free / 1e9).toFixed(2) }))}</p>`
@@ -560,6 +587,7 @@ async function handleWuaImport(fileList) {
     let lastProgress=-1;
     const res = await importWuaFiles(files, (done, all, mbps, name) => {
       setProgress(done, all, t("import.progress", { done: (done / 1e9).toFixed(2), total: (all / 1e9).toFixed(2), mbps: mbps.toFixed(0), path: name }));
+      if(saveLocally && all>0)document.querySelector("#pcGameStorage").textContent="Lagrer på enheten · "+Math.floor(done/all*100)+" %";
       const pct=all?Math.floor(done/all*10)*10:0; if(pct!==lastProgress){lastProgress=pct;window.pcRecord?.("Local import "+pct+"%");}
     });
     window.pcRecord?.(res.errors.length?"Import failed: "+res.errors.map(e=>e.reason).join(", "):"Local import finished");
@@ -568,10 +596,17 @@ async function handleWuaImport(fileList) {
       const names = [...res.imported.map((x) => x.name), ...res.skipped].join(", ");
       log(`import wua: ${names} (${(res.totalBytes / 1e6).toFixed(1)} MB)`);
       await refreshGames();
-      if(library.length){select(library[0].key);document.querySelector("#pcPlay").disabled=false;}
+      if(saveLocally){
+        if(!pcSelectSaved(files[0].name))throw Error("Spillet ble kopiert, men kunne ikke åpnes.");
+        pcLocalFile=pcLocalBase=pcLocalToken=null;
+        window.__pcLocalFile=null;
+        document.querySelector("#pcSaveGame").hidden=true;
+        document.querySelector("#pcCompat").textContent="Spillet er klart · lagret på enheten";
+      }else if(library.length){select(library[0].key);document.querySelector("#pcPlay").disabled=false;}
       setStatus("status.imported", { name: names, gb: (res.totalBytes / 1e9).toFixed(2) });
     }
     if (res.errors.length) {
+      if(saveLocally)document.querySelector("#pcGameStorage").textContent="Kunne ikke lagre spillet.";
       const lines = res.errors.map((e) => {
         if (e.reason === "invalid") return t("import.wuaInvalid", { name: e.name });
         if (e.reason === "empty") return t("import.wuaEmpty", { name: e.name });
@@ -580,10 +615,14 @@ async function handleWuaImport(fileList) {
       });
       showDialog(t("import.wuaErrTitle"), lines.map((l) => `<p>${esc(l)}</p>`).join(""));
     }
-  } catch(e){window.pcRecord?.("Import failed: "+e.message);document.querySelector("#pcCompat").textContent="Import failed: "+e.message;log("Import failed: "+e);}
+  } catch(e){if(saveLocally)document.querySelector("#pcGameStorage").textContent="Kunne ikke lagre spillet.";window.pcRecord?.("Import failed: "+e.message);document.querySelector("#pcCompat").textContent="Import failed: "+e.message;log("Import failed: "+e);}
   finally {
     setProgress(0, 0, "");
     importingWua = false;
+    if(saveLocally){
+      document.querySelector("#pcSaveGame").disabled=false;
+      document.querySelector("#pcPlay").disabled=!library.length;
+    }
   }
 }
 
@@ -1017,7 +1056,7 @@ function applyLogFlags() {
 // ---------- Launch Game ----------
 
 async function launchGame(g) {
-  if (running) return;
+  if (running || importingWua) return;
   if(pcLocalFile && g.base.e.gameUrl===pcLocalBase){try{await pcRegisterLocal();}catch(e){window.pcRecord?.("Launch failed: "+e.message);return;}}
   const td = tdata(g.titleId);
   td.last = Date.now();
@@ -1050,7 +1089,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if (gp?.controllerType) activeSlots[0].type = gp.controllerType;
   if (gp?.controllerProfile && profiles[gp.controllerProfile]) activeSlots[0].profile = gp.controllerProfile;
   input.setControllers(activeSlots, profiles);
-  document.querySelector("#pcDemo").disabled=true;document.querySelector("#pcChoose").disabled=true;document.querySelector("#pcPlay").disabled=true;document.querySelector("#pcPadToggle").hidden=false;document.querySelector("#pcStop").hidden=false;
+  document.querySelector("#pcDemo").disabled=true;document.querySelector("#pcChoose").disabled=true;document.querySelector("#pcSaveGame").hidden=true;document.querySelector("#pcPlay").disabled=true;document.querySelector("#pcPadToggle").hidden=false;document.querySelector("#pcStop").hidden=false;
 
   // Install the four open replacements before creating the WASM heap.
   // Do not overwrite user-provided fonts.
@@ -1072,7 +1111,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=108":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=109":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1166,7 +1205,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=108":"cemu_web-1792m.wasm?v=108"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=109":"cemu_web-1792m.wasm?v=109"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
@@ -1937,6 +1976,9 @@ const dialogs = initDialogs({
 // ---------- actions ----------
 
 document.querySelector("#pcChoose").addEventListener("click",importWua);
+document.querySelector("#pcSaveGame").addEventListener("click",()=>{
+ if(pcLocalFile)handleWuaImport([pcLocalFile],true);
+});
 document.querySelector("#pcDemo").addEventListener("click",async()=>{
  if(running||importingWua)return;
  const b=document.querySelector("#pcDemo");b.disabled=true;
@@ -2045,5 +2087,5 @@ document.addEventListener("click", (e) => {
     return;
   }
   await refreshGames();
-  if(library.length){select(library[0].key);document.querySelector("#pcPlay").disabled=false;}
+  if(!pcSelectSaved()&&library.length){select(library[0].key);document.querySelector("#pcPlay").disabled=false;}
 })();
