@@ -5,6 +5,14 @@ function pcGpuTelemetry(device){
  const topLive=map=>Object.fromEntries([...map.entries()].filter(([,v])=>v[1]>0).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8));
  const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
+ const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;
+ function gpuFault(kind,message){
+  if(marker)Atomics.store(marker,11,Date.now()|0);
+  emit("runtimeFault",{kind,message:String(message||"").slice(0,500)});
+ }
+ device.addEventListener?.("uncapturederror",e=>{
+  gpuFault(e.error?.constructor?.name||"GPUUncapturedError",e.error?.message);
+ });
  const wrap=(obj,name,after,before)=>{const orig=obj[name];if(typeof orig!=="function")return;try{Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){let ticket;try{ticket=before?.(args[0]);}catch{}const result=orig.apply(this,args);try{ticket?.();after(result,args[0]);}catch{}return result;}})}catch{}};
  const trace=!!Module["pcShaderTrace"];
  const formats=new Map(),shapes=new Map(),small=new WeakMap();
@@ -24,22 +32,36 @@ function pcGpuTelemetry(device){
  };
  // Record metadata only. A returned object does not prove GPU completion.
  const large = kind => d => {
-   if (!trace) return;
+   if (!trace && !marker) return;
+   if(kind==="texture"){
+     const size=d.size;
+     const texels=(size.width??size[0]??1)*(size.height??size[1]??1)*(size.depthOrArrayLayers??size[2]??1);
+     // Conservative upper bound skips the byte walk for small textures.
+     if(texels*32*(d.sampleCount||1)<4194304)return;
+   }
    const n = kind === "buffer" ? Number(d.size) : bytes(d);
    if (n < 4194304) return;
+   if(marker){
+     Atomics.store(marker,8,n|0);
+     Atomics.store(marker,6,Date.now()|0);
+   }
+   if(!trace)return ()=>{if(marker)Atomics.store(marker,7,Date.now()|0);};
    const size = d.size;
    const info = {kind, bytes:n, usage:d.usage, submit:counters.submits};
    if (kind === "texture") Object.assign(info, {format:d.format,
      extent:[size.width??size[0],size.height??size[1]??1,size.depthOrArrayLayers??size[2]??1],
      dimension:d.dimension||"2d", mips:d.mipLevelCount||1, samples:d.sampleCount||1});
    emit("largeResource",{...info,phase:"begin"});
-   return () => emit("largeResource",{...info,phase:"returned"});
+   return () => {
+     if(marker)Atomics.store(marker,7,Date.now()|0);
+     emit("largeResource",{...info,phase:"returned"});
+   };
  };
  wrap(device,"createBuffer",(resource,d)=>{counters.buffersCreated++;counters.bufferBytesCreated+=Number(d.size)||0;counters.largestBufferBytes=Math.max(counters.largestBufferBytes,Number(d.size)||0);if(d.label==="bufferCache")counters.bufferCacheBytes=Number(d.size)||0;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.buffersDestroyed++;counters.bufferBytesDestroyed+=Number(d.size)||0;}});burst();},large("buffer"));
  wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);const k=String(d.format||"unknown");const z=d.size;const shape=[k,d.dimension||"2d",z.width??z[0],z.height??z[1]??1,z.depthOrArrayLayers??z[2]??1,d.mipLevelCount||1,d.usage].join(":");
   if(trace&&k==="rg11b10ufloat"&&(z.width??z[0])<=32&&(z.height??z[1])<=32){small.set(resource,{});textureUse.created++;if(textureStack===null){textureStack=String(new Error().stack||"").split("\n").filter(x=>x.includes("wasm-function")).slice(0,8).map(x=>x.match(/wasm-function\[\d+\](?::0x[0-9a-f]+)?/i)?.[0]).filter(Boolean);}}if(trace){shapes.set(shape,(shapes.get(shape)||0)+1);}const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);const lf=liveFormats.get(k)||[0,0];lf[0]++;lf[1]+=n;liveFormats.set(k,lf);const ls=liveShapes.get(shape)||[0,0];ls[0]++;ls[1]+=n;liveShapes.set(shape,ls);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;lf[0]=Math.max(0,lf[0]-1);lf[1]=Math.max(0,lf[1]-n);ls[0]=Math.max(0,ls[0]-1);ls[1]=Math.max(0,ls[1]-n);const v=small.get(resource);if(v){textureUse.destroyed++;if(!v.copySource&&!v.copyDest&&!v.uploads&&!v.viewCalls)textureUse.destroyedNoUse++;if((v.copySource||v.copyDest)&&!v.uploads&&!v.viewCalls)textureUse.destroyedCopyOnly++;}}});wrap(resource,"createView",()=>{counters.viewsCreated++;track(resource,"viewCalls");});if(counters.texturesCreated%32===0)burst();},large("texture"));
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
- wrap(device.queue,"submit",()=>{counters.submits++;const now=performance.now();if(stopped||now-last<1000)return;last=now;
+ wrap(device.queue,"submit",()=>{counters.submits++;if(marker)Atomics.store(marker,10,counters.submits);const now=performance.now();if(stopped||now-last<1000)return;last=now;
   device.pcCheckSmooth?.();
   lastSnapshot=snapshot();
   if(device.pcPipelineCost)lastSnapshot.lazy=device.pcPipelineCost();
@@ -48,5 +70,5 @@ function pcGpuTelemetry(device){
   emit("gpuActivity",lastSnapshot);
   if(!pending){pending=true;const start=fenceStart=performance.now();const ft=typeof pcFreezeTrack!=="undefined"?pcFreezeTrack:null,fp=ft?.fenceBegin();device.queue.onSubmittedWorkDone().then(()=>{counters.lastFenceMs=Math.round(performance.now()-start);if(fp)ft.fenceEnd(fp,true);},()=>{if(fp)ft.fenceEnd(fp,false);}).finally(()=>{pending=false});}
  });
- device.lost.then(info=>{stopped=true;emit("gpuActivity",snapshot());Module["printErr"]?.("[WebGPU] device lost: "+info.reason+" "+String(info.message||"").slice(0,200));}).catch(()=>{});
+ device.lost.then(info=>{stopped=true;if(info.reason!=="destroyed")gpuFault("GPUDeviceLost",info.reason+" "+String(info.message||""));emit("gpuActivity",snapshot());Module["printErr"]?.("[WebGPU] device lost: "+info.reason+" "+String(info.message||"").slice(0,200));}).catch(()=>{});
 }

@@ -77,7 +77,11 @@ function sampleFrameGap(){
   probeSamples=null;
  }
  const gap=((Date.now()|0)-stamp)>>>0;
- if(!frame||!stamp||gap<80||probeSamples?.length>=12)return;
+ if(!frame||!stamp||gap<80)return;
+ if(probeSamples?.length>=12){
+  if(gap-probeSamples.at(-1)[1]<250)return;
+  probeSamples.splice(8,1);
+ }
  let zone=null;
  const address=window.pcZoneAddress,heap=window.cemu?.HEAPU8;
  if(address&&heap&&address+4<=heap.byteLength){
@@ -87,9 +91,15 @@ function sampleFrameGap(){
   probeSamples=[];
   const tail=run.emergency?.frameGapProbe?.data?.windows?.slice(-79)||[];
   tail.push({afterFrame:frame,samples:probeSamples});
-  nextProbe={columns:"msSinceRun msSincePresent nativeZone",windows:tail};
+  nextProbe={columns:"msSinceRun msSincePresent nativeZone syncPipelineAgeMs asyncPipelineAgeMs asyncPending largeAllocationAgeMs largeBytes totalSubmits gpuErrorAgeMs",windows:tail};
  }
- probeSamples.push([Math.round(performance.now()-base),gap,zone]);
+ const mark=i=>probeView.length>i?Atomics.load(probeView,i)>>>0:0;
+ const elapsed=t=>t?((Date.now()>>>0)-t)>>>0:null;
+ const active=(begin,end)=>mark(begin)&&mark(begin)!==mark(end)&&
+  (!mark(end)||((mark(begin)-mark(end))|0)>0)?elapsed(mark(begin)):null;
+ const pending=mark(9);
+ probeSamples.push([Math.round(performance.now()-base),gap,zone,active(2,3),
+  pending?elapsed(mark(4)):null,pending,active(6,7),mark(8),mark(10),elapsed(mark(11))]);
  // Keep the samples in memory. The existing recorder persists them on its next tick.
  run.emergency??={started:run.started,peaks:run.peaks};
  run.emergency.frameGapProbe={ms:Math.round(performance.now()-base),data:nextProbe};
@@ -97,7 +107,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"107",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"108",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -176,6 +186,17 @@ window.pcRunTiming=line=>{
  }
 };
 window.pcRunGpu=(kind,gpu)=>{
+ if(kind==="runtimeFault"){
+  if(!run)return;
+  const fault={kind:safe(gpu.kind),message:safe(gpu.message),stack:gpu.stack?safe(gpu.stack):undefined};
+  const priorFault=run.emergency?.runtimeFaults?.data?.at(-1);
+  if(priorFault?.kind===fault.kind&&priorFault.message===fault.message)return;
+  const faults=run.emergency?.runtimeFaults?.data?.slice(-11)||[];
+  faults.push({...fault,ms:Math.round(performance.now()-base)});
+  checkpoint("runtimeFaults",faults);
+  event("runtimeFault",fault,true);
+  return;
+ }
  if(!run)return;
  if(kind==="transfer"||kind==="drawProbe"||kind==="mipDrop"||kind==="texPool"||kind==="colorProbe"||kind==="copy3dFix"){checkpoint(kind,gpu);return;}
  if(kind==="largeResource"){

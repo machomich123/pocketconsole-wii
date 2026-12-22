@@ -220,6 +220,12 @@ function pcInstallSwizzle(device){
    return key.length<=8192?key:undefined;
   }catch{return;}
  }
+ const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;
+ function buildNative(desc, create){
+  if(marker)Atomics.store(marker,2,Date.now()|0);
+  try{return create(nativeDesc(desc));}
+  finally{if(marker)Atomics.store(marker,3,Date.now()|0);}
+ }
  function compile(desc){
   const key=pipelineKey(desc);
   const cached=key&&recent.get(key)?.deref();
@@ -229,7 +235,7 @@ function pcInstallSwizzle(device){
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
   if(trace)log("native begin "+id+" "+signature(desc)+" native="+nativeCreated+" logical="+logicalCreated+" retained="+nativeCache.size);
   const before=globalThis.performance?.now()??0;
-  const p=pipelineCreate(nativeDesc(desc));compiled++;
+  const p=buildNative(desc,pipelineCreate);compiled++;
   const elapsed=(globalThis.performance?.now()??0)-before;
   if(key){
    recent.set(key,new WeakRef(p));
@@ -243,7 +249,7 @@ function pcInstallSwizzle(device){
   if(id<=5||id%10===0)log("compile end "+id+" deferred="+deferred+" compiled="+compiled);
   return p;
  }
- wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(orig.call(this,nativeDesc(desc)),desc);});
+ wrap(device,"createRenderPipeline",function(orig,[desc]){return remember(buildNative(desc,d=>orig.call(this,d)),desc);});
  wrap(device,"createRenderPipelineAsync",function(orig,[desc]){
   // Explicit layouts let the pass resolve a depth-only pipeline at its first draw.
   // Keep the fragment shader intact for discard and depth writes.
@@ -254,7 +260,18 @@ function pcInstallSwizzle(device){
    return paced?pace().then(()=>remember({},desc,true)):Promise.resolve(remember({},desc,true));
   }
   const make=()=>{if(canDefer(desc)){deferred++;return remember({},desc,true);}
-   return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc));};
+   if(marker){
+    Atomics.add(marker,9,1);
+    Atomics.store(marker,4,Date.now()|0);
+   }
+   const finish=()=>{
+    if(marker){
+     Atomics.store(marker,5,Date.now()|0);
+     Atomics.sub(marker,9,1);
+    }
+   };
+   try{return orig.call(this,nativeDesc(desc)).then(p=>remember(p,desc)).finally(finish);}
+   catch(error){finish();throw error;}};
   if(serial){
    // Serialize completion, not only request initiation. Yield after each actual
    // asynchronous native pipeline. No fence waits, no skipped draw calls.
@@ -311,7 +328,7 @@ function pcInstallSwizzle(device){
      const changed=vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module);
      if(changed||meta.defer){
       const actual={...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined};
-      desired=lazy?compile(actual):pipelineCreate(nativeDesc(actual));
+      desired=lazy?compile(actual):buildNative(actual,pipelineCreate);
       if(changed){variants++;
        if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
       }
