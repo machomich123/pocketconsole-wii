@@ -1,29 +1,54 @@
 // Local, bounded run recorder. Never records file bytes or general keyboard input.
-const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1";
+const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1", HISTORY="pc.wiiu.history.v1";
 const FLAGS=["profile","norg11","mem1792","microcache","ultralow","mipdrop","texpool","colorprobe","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","retireafterfence"];
 const MAX=250;
 let prior=null,older=null;try{prior=JSON.parse(localStorage.getItem(KEY)||"null");older=JSON.parse(localStorage.getItem(PREV)||"null")}catch{}
 try{const e=JSON.parse(localStorage.getItem(EMERGENCY)||"null");if(prior&&e?.started===prior.started){prior.emergency=e;prior.peaks={...prior.peaks,...e.peaks};}}catch{}
+try{
+ const history=JSON.parse(localStorage.getItem(HISTORY)||"null");
+ if(prior&&history?.started===prior.started)prior.history=history;
+}catch{}
 if(prior?.state==="running")prior={...prior,state:"interrupted"};
 let run=null,base=0,lastSave=0,lastSample=0,dirty=false,lastEmergency=-Infinity;
+let lastHistory=-Infinity,lastPulse=performance.now(),mainDelay=0;
+const historyColumns="ms frames heapMB liveMB texMB gpuTexMiB pipelines lazy loadPauses fenceMs ahead jumpKiB sinceFrameMs draws submits completed displayed pressurePauses cpuBusyMs drawMs gpuIdleMs readbackWaitMs mainDelayMs";
+function recordHistory(row){
+ const h=run.history;
+ h.recent.push(row);
+ if(h.recent.length>180)h.recent.shift();
+ if(!h.overview.length||row[0]-h.overview.at(-1)[0]>=5000){
+  h.overview.push(row);
+  if(h.overview.length>720)h.overview.shift();
+ }
+}
+function persistHistory(force=false){
+ if(!run?.history?.recent.length)return;
+ const now=performance.now();
+ if(!force&&now-lastHistory<4000)return;
+ lastHistory=now;
+ try{localStorage.setItem(HISTORY,JSON.stringify(run.history));}catch{}
+}
 function persistEmergency(){if(!run?.emergency)return;try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency));lastEmergency=performance.now();}catch{}}
-function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,peaks:run.peaks,[type]:point};if(!/^(nativeBegin|nativeEnd|gpuBurst)$/.test(type)||performance.now()-lastEmergency>=100)persistEmergency();
+function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,peaks:run.peaks,[type]:point};if(performance.now()-lastEmergency>=750)persistEmergency();
  // Local replay can stream individual checkpoints to its external host.
  // No diagnostics upload, network endpoint or extra retention on the phone.
  if(typeof window.pcReplayTrace==="function"&&/^(nativeBegin|nativeEnd|gpuBurst|texturePaceBegin|texturePaceEnd|freezeWorker|freezeMain)$/.test(type)){try{window.pcReplayTrace({type,...point}).catch(()=>{})}catch{}}
 }
 const safe=x=>String(x).replace(/https?:\/\/[^\s]+/gi,"[url]").replace(/(?:\/opfs\/|\/game\/)[^\s]+/g,"[local path]").slice(0,500);
 function profile(){return{browser:navigator.userAgent,screen:{width:screen.width,height:screen.height,viewportWidth:innerWidth,viewportHeight:innerHeight,dpr:devicePixelRatio,touch:navigator.maxTouchPoints},cores:navigator.hardwareConcurrency,wasm:{shared:typeof SharedArrayBuffer==="function",isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==="function"},opfs:typeof navigator.storage?.getDirectory==="function"}}
-function flush(){if(!run)return;persistEmergency();if(!dirty)return;try{localStorage.setItem(KEY,JSON.stringify(run));lastSave=performance.now();dirty=false}catch{}}
+function flush(){if(!run)return;persistEmergency();persistHistory();if(!dirty)return;try{const {history,...snapshot}=run;localStorage.setItem(KEY,JSON.stringify(snapshot));lastSave=performance.now();dirty=false}catch{}}
 function event(type,data,force=false){if(!run)return;const e={ms:Math.round(performance.now()-base),type,data};
 if(type==="stage"&&run.startup.length<100&&/^(?:Play pressed|Preparing shared fonts|Shared font|Mobile race|Initializing|Allocat|Before memory|Memory grown|Shared memory|Before pthread|Preparing \d+ workers|Initial workers|Runtime initialized|Calling game|Dispatching game|Game entry|First emulated|First game)|System fonts found|Recompiler disabled|device ready|adapter uniform=|device uniform=|Activate graphic pack/.test(String(data)))run.startup.push(e);
-if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if(force||performance.now()-lastSave>2000)flush()}
+if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if((force&&type!=="input")||performance.now()-lastSave>4000)flush()}
 // Independent UI-side snapshot of renderer state. A stalled worker cannot hide the shared marker.
 const freezeOps=['idle','texture','view','bindGroup','pipelineSync','pipelineAsync','submit','copy','pass','finish','map','upload','shader','buffer','drawBatch'];
 let freezeCore={},freezeLastFrame=null,freezeProgressAt=0,freezePrevious=false,freezeLastSave=0,freezeWorkerAt=0;
 function resetFreeze(){freezeCore={};freezeLastFrame=null;freezeProgressAt=performance.now();freezePrevious=false;freezeLastSave=0;freezeWorkerAt=0;window.pcFreezeShared=null;window.pcZoneAddress=0;}
 window.pcFreezeCore=line=>{const key=line.match(/^\[(?:WebGPU|Cemu)\] (readback forced|gpu thread waits|fiber sched lock waits|fiber sched lock held|fiber switches\/s|guest thread busy|ms\/s:|cp ops)/)?.[1];if(key)freezeCore[key]={ms:Math.round(performance.now()-base),line:safe(line)};};
 function freezeSample(){
+ const pulse=performance.now();
+ mainDelay=Math.max(mainDelay,Math.round(pulse-lastPulse-1000));
+ lastPulse=pulse;
  if(!run||run.state!=='running'||!Object.hasOwn(run.config,'freezeinspect'))return;
  const now=performance.now(),a=window.pcFreezeShared?new Int32Array(window.pcFreezeShared):null;
  const get=i=>a?Atomics.load(a,i)>>>0:0,age=i=>get(i)?((Date.now()>>>0)-get(i))>>>0:null;
@@ -38,7 +63,7 @@ function freezeSample(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"98",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],state:"running"};event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"99",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -109,8 +134,11 @@ window.pcRunTiming=line=>{
      const per=x=>Math.round(100*x/d.fps)/100;
      d.approxMsPerFrame={fps:d.fps,cpuBusiest:per(d.busiestMs),draw:per(draw),shader:per(shader),pipeline:per(pipeline)};
    }else delete d.approxMsPerFrame;
+ }else if((m=line.match(/readback forced (\d+) wait (\d+) ms\/s/))){
+   d.readbackCount=+m[1];d.readbackWaitMs=+m[2];
  }else if((m=line.match(/game waits ms\/s: GX2DrawDone (\d+).*GX2WaitForVsync (\d+)/))){
    d.drawDoneMs=+m[1];d.vsyncMs=+m[2];
+   d.gpuIdleMs=Number(line.match(/no commands (\d+)/)?.[1]??0);
  }
 };
 window.pcRunGpu=(kind,gpu)=>{
@@ -150,6 +178,11 @@ window.pcRunGpu=(kind,gpu)=>{
     run.currentTexture,liveMiB,gpu.pipelinesCreated,gpu.lazy?.count,gpu.lazy?.loadPauses||0,
     gpu.lastFenceMs,queue?queue.submitted-queue.completed:null,run.jit?.jumpKiB,
     freezeLastFrame==null?null:Math.round(performance.now()-freezeProgressAt)]);
+  recordHistory([...tail.at(-1),run.peaks.draws,gpu.submits,queue?.completed,
+    queue?.presentation?.displayed,gpu.lazy?.pressurePauses||0,
+    run.timing?.busiestMs,run.timing?.renderer?.draw,run.timing?.gpuIdleMs,
+    run.timing?.readbackWaitMs,mainDelay]);
+  mainDelay=0;
   run.emergency={...run.emergency,loadTail:tail};
   run.gpuActivity=gpu;checkpoint("gpuActivity",gpu);event("gpuActivity",gpu);return;}
  run.device[kind]=gpu;event("capabilities",kind,true);
@@ -171,8 +204,8 @@ window.pcShortReport=()=>{
  const result={v:r.build,transferTail:e.transferTail?.data,loadColumns:e.loadTail?"ms frames heapMB liveMB texMB gpuTexMiB pipelines lazy loadPauses fenceMs ahead jumpKiB sinceFrameMs":undefined,loadTail:e.loadTail,jit:diag?.jit??r.jit,timing:diag?.timing??r.timing,shaderCache:activity?.shaderCache,lazyPipeline:activity?.lazy,submitIntervalsMs:activity?.intervals,fenceMs:activity?.lastFenceMs,perf:perfOut,transfer:e.transfer,texPool:e.texPool,mipDrop:e.mipDrop,copy3dFix:e.copy3dFix,colorProbe:e.colorProbe,drawProbe:e.drawProbe,largeResources:e.largeResources?.data,timelineKeys:["ms","created","destroyed","estLiveMiB","submits","pipelines","presented"],timeline:e.timeline?.data,state:r.state,started:r.started,flags:Object.keys(r.config||{}),peaks:r.peaks,firstFault:fault,startup:milestones,lastStats:e.stats,lastMemory:e.memory,keys,gpu:[gpu(e.gpuActivity),gpu(e.gpuBurst)],burst:[g.windowMs,g.windowTextures,g.windowBytes],formats:g.formats||e.gpuActivity?.data?.liveFormats,shapes:g.shapes||e.gpuActivity?.data?.liveShapes,textureUse:g.textureUse,textureStack:g.textureStack,queueGuard:(e.gpuActivity?.ms>e.gpuBurst?.ms?e.gpuActivity.data.queueGuard:g.queueGuard)??e.gpuActivity?.data?.queueGuard,freeze:e.freezeMain,lastFreeze:e.freezeMain?.data?.flagged?undefined:e.lastFreeze,worker:e.freezeWorker,actualConfig:r.actualConfig,inputs:input,inputCount:(r.inputs||[]).length,visibility:(r.events||[]).filter(x=>x.type==="visibility").slice(-6).map(x=>[x.ms,x.data]),trace:[e.nativeBegin,e.nativeEnd,e.compileBegin,e.compileEnd,e.paceBegin,e.paceEnd].filter(Boolean),drains:(r.events||[]).filter(x=>/allocation drain|binding supported|binding converted|native views avoided/.test(String(x.data))).slice(-4).map(x=>[x.ms,x.data])};
  return "PCLOG 1 "+JSON.stringify(result);
 };
-window.pcRunFail=reason=>{if(run){run.state="failed";if(!run.firstFault||(run.firstFault.data==="Error: [object ErrorEvent]"&&String(reason).includes("RuntimeError")))run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
-window.pcRunStop=()=>{if(run){run.state="stopped";event("stop","User stopped",true)}};
+window.pcRunFail=reason=>{if(run){persistHistory(true);run.state="failed";if(!run.firstFault||(run.firstFault.data==="Error: [object ErrorEvent]"&&String(reason).includes("RuntimeError")))run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
+window.pcRunStop=()=>{if(run){persistHistory(true);run.state="stopped";event("stop","User stopped",true)}};
 window.addEventListener("pagehide",()=>{event("pagehide",document.visibilityState,true)});
 document.addEventListener("visibilitychange",()=>{event("visibility",document.visibilityState,true)});
 setInterval(flush,2000);

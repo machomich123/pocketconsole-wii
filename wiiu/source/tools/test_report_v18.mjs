@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,"98");assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,"99");assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,155.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));
@@ -19,7 +19,7 @@ assert.ok(!j.current.events.some(e=>String(e.data).includes("profiler spam")));
 assert.ok(el("#pcReportStatus").textContent.includes("Report copied"));assert.ok(copied.length<5000);
 console.log("PASS clipboard full report, peak memory, GPU activity, original config, first fault, startup retention, filtered repetitive profiling");
 
-const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"98");
+const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"99");
 
 ctx.location.search="?freezeinspect";ctx.pcRunStart();ctx.pcFreezeShared=new SharedArrayBuffer(64);const a=new Int32Array(ctx.pcFreezeShared);a[11]=1;a[4]=Date.now()|0;a[5]=42;a[6]=(Date.now()-9000)|0;
 ctx.pcRunStats({frames:100,fps:60,draws:2000});time+=10000;ctx.pcRunStats({frames:100,fps:0,draws:2000});ctx.pcFreezeCore('[WebGPU] readback forced 1 wait 9000 ms/s');ctx.pcRunGpu('freezeWorker',{pending:[{id:42,kind:'mapAsync'}]});timers[0]();let packet=JSON.parse(ctx.pcShortReport().slice(8));assert.equal(packet.freeze.data.flagged,true);assert.equal(packet.freeze.data.worker.waitId,42);assert.equal(packet.worker.data.pending[0].kind,'mapAsync');assert.equal(el('#pcFreezeStatus').hidden,false);
@@ -65,7 +65,11 @@ assert.equal(JSON.parse(store.get("pc.wiiu.emergency.v1")).diagnostics.data.jit.
 console.log("PASS V85 JIT, renderer, CPU, fence and persistent stall measurements");
 const saved=store.get("pc.wiiu.run.v1");
 ctx.pcRunEvent("memory","[WebGPU] mem: wasmHeap 119.9 MB (live 83.8 free 25.1) | tex 965 (127.2 MB)");
-for(let i=0;i<15;i++)ctx.pcRunGpu("gpuActivity",{textureBytesEstimated:100457466,textureBytesDestroyed:0,pipelinesCreated:160+i,queueGuard:{submitted:13019,completed:13016}});
+for(let i=0;i<15;i++){
+ time+=1000;
+ ctx.pcRunGpu("gpuActivity",{textureBytesEstimated:100457466,textureBytesDestroyed:0,pipelinesCreated:160+i,queueGuard:{submitted:13019,completed:13016}});
+}
+ctx.pcRunStop();
 store.set("pc.wiiu.run.v1",saved);
 const reload={...ctx};reload.window=reload;
 vm.runInNewContext(src,reload);
@@ -73,6 +77,7 @@ const afterCrash=JSON.parse(reload.pcShortReport().slice(8));
 assert.equal(afterCrash.peaks.wasmHeapMB,119.9);
 assert.equal(afterCrash.peaks.textureMB,127.2);
 assert.equal(afterCrash.peaks.textureMiB,96);
+assert.equal(reload.pcRunReport().previous.history.recent.at(-1)[6],174);
 assert.equal(afterCrash.loadTail.length,12);
 assert.equal(afterCrash.loadTail.at(-1)[6],174);
 assert.equal(afterCrash.loadTail.at(-1)[10],3);
@@ -111,8 +116,9 @@ console.log("PASS V88 gate history, activation, and post-JIT FPS exclude menu an
 for(let i=0;i<14;i++)ctx.pcRunGpu("transferStep",{phase:"snapshot.begin",bytes:33554432,part:0});
 ctx.pcRunGpu("transferStep",{phase:"stripe.returned",bytes:33554432,part:1});
 ctx.pcRunGpu("transferStep",{phase:"stripe.returned",bytes:33554432,part:2});
+ctx.pcRunStop();
 const tx=JSON.parse(ctx.pcShortReport().slice(8)).transferTail;
 assert.equal(tx.length,12);
 assert.deepEqual(tx.at(-1).slice(1),["stripe.returned",33554432,1]);
 assert.deepEqual(JSON.parse(store.get("pc.wiiu.emergency.v1")).transferTail.data,tx);
-console.log("PASS V98 transfer checkpoints bounded and persistent");
+console.log("PASS V99 transfer checkpoints bounded and persistent");
