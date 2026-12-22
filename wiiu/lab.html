@@ -1,12 +1,17 @@
 <!doctype html><html lang="no"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; worker-src 'self'; connect-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; worker-src 'self'; connect-src https://api.github.com; base-uri 'none'">
 <title>PocketConsole · GPU-test</title>
 <style>body{background:#101720;color:#edf3fa;max-width:39rem;margin:6vh auto;padding:1.2rem;font:17px/1.5 system-ui}small{color:#aeed83;font-weight:bold}h1{line-height:1.15}button{border:0;border-radius:10px;background:#aeed83;color:#132013;font:inherit;font-weight:600;padding:.7rem;margin:0 .4rem .5rem 0}button:disabled{opacity:.45}pre{background:#1d2935;border-radius:12px;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}li{margin:.5rem 0}</style>
-<small>POCKETCONSOLE · V36</small><h1>Isoler GPU-feilen</h1>
-<p>Fem korte tester med syntetiske data. Ingen spillfil eller opplasting. Hold fanen åpen og skjermen på.</p>
+<small>POCKETCONSOLE · V104</small><h1>Automatisk iPhone-test</h1>
+<p>Testen måler worker-respons, teksturallokering, shaderkompilering og GPU-kø med syntetiske data. Hold fanen åpen mens testen kjører.</p>
 <ol><li>Teksturer og visninger</li><li>Shaderkompilering</li><li>Tegning med én pipeline</li><li>Samlet belastning</li><li>Samme belastning med pauser</li></ol>
-<p>Hvis fanen lukkes, åpne siden igjen og kopier resultatet før du starter på nytt. Siste påbegynte test viser hvor vi mistet kontakten. Den fastslår ikke årsaken.</p>
-<button id="start">Start alle</button><button id="copy" disabled>Kopier resultat</button>
-<pre id="out" aria-live="polite">Klar</pre>
-<script type="module" src="./lab-ui.js?v=36"></script></html>
+<p>Hvis fanen lukkes, åpne siden igjen og last opp resultatet før du starter på nytt. Siste påbegynte test viser hvor vi mistet kontakten. Den fastslår ikke årsaken.</p>
+<button id="start">Start test</button><button id="cancel" disabled>Stopp</button>
+<button id="upload" disabled>Last opp logg</button><button id="copy" disabled>Kopier resultat</button>
+<div id="pcUploadStatus" role="status"></div>
+<details id="pcGH"><summary>GitHub-innstillinger</summary><label>GitHub-nøkkel <input id="pcToken" type="password" autocomplete="off"></label>
+<label><input type="checkbox" id="pcRemember"> Husk på enheten</label>
+<button type="button" id="pcSaveToken">Koble til</button><button type="button" id="pcForget">Glem nøkkel</button></details>
+<div id="summary" role="status">Klar</div><pre id="out">Klar</pre>
+<script type="module" src="./lab-ui.js?v=104"></script></html>

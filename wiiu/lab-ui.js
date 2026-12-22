@@ -1,40 +1,70 @@
-const start=document.querySelector('#start'),copy=document.querySelector('#copy'),out=document.querySelector('#out');
-const key='pc.lab.v36';
-let rows=[];
-try { rows=JSON.parse(localStorage.getItem(key)||'[]'); } catch {}
-function show() {
-  out.textContent='PCLAB 36 '+JSON.stringify(rows,null,2);
-  copy.disabled=!rows.length;
+import {setupUpload} from "./pc-upload.js?v=104";
+const start=document.querySelector("#start");
+const cancel=document.querySelector("#cancel");
+const upload=document.querySelector("#upload");
+const copy=document.querySelector("#copy");
+const out=document.querySelector("#out");
+const summary=document.querySelector("#summary");
+const key="pc.lab.v104";
+let run=null,stop=null;
+try{run=JSON.parse(localStorage.getItem(key)||"null");}catch{}
+if(run?.state==="running")run.state="interrupted";
+
+function show(){
+  const running=run?.state==="running";
+  start.disabled=running;
+  cancel.disabled=!running;
+  upload.disabled=!run||running;
+  copy.disabled=!run;
+  const last=run?.rows.at(-1);
+  const labels={textures:"Teksturer",pipelines:"Pipelines",draw:"Tegning",mixed:"Samlet belastning",paced:"Samlet belastning med pauser",adapter:"Klargjør GPU"};
+  summary.textContent=running?(labels[last?.mode]||"Måler worker-respons"):
+    ({done:"Test ferdig. Loggen er klar.",interrupted:"Testen ble avbrutt. Delresultatet er klart.",stopped:"Testen er stoppet. Delresultatet er klart.",error:"Testen feilet. Loggen er klar.",timeout:"Testen nådde tidsgrensen. Loggen er klar.",lost:"GPU-en ble utilgjengelig. Loggen er klar."}[run?.state]||"Klar");
+  out.textContent=run?JSON.stringify(run,null,2):"";
 }
-if(rows.length)show();
 function add(row){
-  rows.push(row);
-  try{localStorage.setItem(key,JSON.stringify(rows))}catch{}
+  run.rows.push({...row,ms:Math.round(performance.now()-run.base)});
+  if(run.rows.length>128)run.rows.shift();
+  try{localStorage.setItem(key,JSON.stringify(run));}catch{}
   show();
 }
+const resetUpload=setupUpload(upload,()=>({schema:1,run:run?{...run}:null}));
+show();
 copy.onclick=async()=>{
-  try{await navigator.clipboard.writeText(out.textContent);copy.textContent='Kopiert';}
-  catch{copy.textContent='Marker og kopier teksten';}
+  try{await navigator.clipboard.writeText(out.textContent);copy.textContent="Kopiert";}
+  catch{copy.textContent="Marker og kopier resultatet";}
 };
+cancel.onclick=()=>stop?.({type:"stopped"});
 start.onclick=()=>{
-  rows=[];start.disabled=true;copy.textContent='Kopier resultat';
-  add({type:'running',started:new Date().toISOString()});
-  let w,t,done=false;
+  if(stop)return;
+  run={build:"104",kind:"gpu-lab",started:new Date().toISOString(),state:"running",base:performance.now(),rows:[]};
+  resetUpload();
+  add({type:"running",device:{browser:navigator.userAgent,dpr:devicePixelRatio,width:screen.width,height:screen.height,isolated:crossOriginIsolated}});
+  let worker,timer,done=false;
+  const deadline=setTimeout(()=>finish({type:"timeout"}),90000);
   function finish(row){
     if(done)return;
-    done=true;clearTimeout(t);w?.terminate();add(row);start.disabled=false;
+    done=true;
+    clearTimeout(timer);
+    clearTimeout(deadline);
+    worker?.terminate();
+    stop=null;
+    run.state=row.type;
+    add(row);
   }
   function watchdog(){
-    clearTimeout(t);
-    t=setTimeout(()=>finish({type:'timeout',hidden:document.hidden}),35000);
+    clearTimeout(timer);
+    timer=setTimeout(()=>finish({type:"timeout",hidden:document.hidden}),35000);
   }
+  stop=finish;
   try{
-    w=new Worker('./gpu_lab.js?v=36');
-    w.onmessage=({data})=>{
-      if(['error','done','lost'].includes(data.type))finish(data);
-      else {add(data);watchdog();}
+    worker=new Worker("./gpu_lab.js?v=104");
+    worker.onmessage=({data})=>{
+      if(["error","done","lost"].includes(data.type))finish(data);
+      else if(!done){add(data);watchdog();}
     };
-    w.onerror=e=>finish({type:'error',message:e.message});
-    watchdog();w.postMessage(1);
-  }catch(e){finish({type:'error',message:String(e)});}
+    worker.onerror=e=>finish({type:"error",message:e.message});
+    watchdog();
+    worker.postMessage(1);
+  }catch(e){finish({type:"error",message:String(e)});}
 };

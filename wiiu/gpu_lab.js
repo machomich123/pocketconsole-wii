@@ -1,9 +1,22 @@
 // V35 final 290 ms: +133 textures, ~58 MiB net, 35 pipelines and 16 submits.
 // Synthetic descriptors; no copyrighted shaders or game assets.
 async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced']) {
+ const timerSamples=[];
+ for(let i=0;i<16;i++){
+   const start=performance.now();
+   await new Promise(resolve=>setTimeout(resolve,16));
+   timerSamples.push(Math.round(performance.now()-start-16));
+ }
+ report({type:'workerTiming',timerSamples,cores:navigator.hardwareConcurrency});
+ report({type:'start',mode:'adapter'});
  const adapter=await navigator.gpu?.requestAdapter();
  if(!adapter) throw Error('No WebGPU adapter');
  const device=await adapter.requestDevice();
+ report({type:'adapter',limits:{
+   maxTextureDimension2D:device.limits.maxTextureDimension2D,
+   maxBufferSize:device.limits.maxBufferSize,
+   bc:adapter.features.has('texture-compression-bc')
+ }});
  const code=`
  @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
  return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0.,1.);}
@@ -24,12 +37,12 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
      timer=setTimeout(()=>reject(Error('GPU timeout')),20000);
    })]);}finally{clearTimeout(timer);}
  }
- for(const mode of modes) {
+ try{for(const mode of modes) {
    report({type:'start',mode});
    const mixed=mode==='mixed'||mode==='paced',draw=mixed||mode==='draw';
    device.pushErrorScope('validation');
    const textures=[],pipes=[];
-   let bytes=0,submits=0;
+   let bytes=0,submits=0,maxPipelineMs=0,fenceMs=0;
    function texture(width,height,format){
      const t=device.createTexture({size:[width,height],format,usage:23});
      textures.push(t);bytes+=width*height*(format==='rgba16float'?8:4);return t;
@@ -45,8 +58,12 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
        const side=i<75?384:256;
        texture(side,side,'rgba8unorm').createView();
      }
-     if((mixed||mode==='pipelines')&&i%4===0)pipes.push(pipeline(pipes.length));
-     if((mixed||mode==='pipelines')&&i===131)pipes.push(pipeline(34));
+     if((mixed||mode==='pipelines')&&(i%4===0||i===131)){
+       const before=performance.now();
+       pipes.push(pipeline(pipes.length));
+       maxPipelineMs=Math.max(maxPipelineMs,performance.now()-before);
+     }
+     if(i%32===0)report({type:'progress',mode,step:i,textures:textures.length,bytes,pipelines:pipes.length,submits});
      if(draw && i%8===7){
        const enc=device.createCommandEncoder();
        const pass=enc.beginRenderPass({colorAttachments:[{view:color,loadOp:'clear',clearValue:[0,0,0,1],storeOp:'store'}],
@@ -56,13 +73,14 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
      if(mode==='paced'&&i%16===15){await fence();await new Promise(r=>setTimeout(r,16));}
      else if(i%4===3){const delay=start+290*(i+1)/133-performance.now();if(delay>1)await new Promise(r=>setTimeout(r,delay));}
     }
+    const beforeFence=performance.now();
     await fence();
+    fenceMs=performance.now()-beforeFence;
     const error=await device.popErrorScope();
     if(error)throw Error(error.message);
-    report({type:'pass',mode,textures:textures.length,bytes,pipelines:pipes.length,submits,ms:Math.round(performance.now()-start)});
+    report({type:'pass',mode,textures:textures.length,bytes,pipelines:pipes.length,submits,maxPipelineMs:Math.round(maxPipelineMs),fenceMs:Math.round(fenceMs),ms:Math.round(performance.now()-start)});
    }finally{for(const t of textures)t.destroy();}
- }
- device.destroy();
+ }}finally{device.destroy();}
  return true;
 }
 
