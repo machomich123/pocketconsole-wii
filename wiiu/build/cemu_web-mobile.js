@@ -116,6 +116,17 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   const bins=new Uint32Array(1101);
   let previous=0, count=0, stalls=0, worst=0;
   const slow=[];
+  const phaseCounts=new Uint32Array(64);
+  let phaseSamples=0;
+  function phaseSummary(){
+    let peakPhase=0;
+    for(let i=1;i<phaseCounts.length;i++){
+      if(phaseCounts[i]>phaseCounts[peakPhase])peakPhase=i;
+    }
+    return {minGapMs:100,maxGapMs:250,phaseSamples,
+      peakPhase:phaseSamples?peakPhase:null,peakCount:phaseCounts[peakPhase],
+      counts:Array.from(phaseCounts)};
+  }
   const wait = {queueMs:0, browserMs:0};
   function addWait(queueMs, browserMs) {
     wait.queueMs += queueMs;
@@ -130,7 +141,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
       if(n>=count*.95 && p95===null)p95=ms;
       if(n>=count*.99){p99=ms;break;}
     }
-    return {count,p95,p99,stalls,maxStallMs:worst,
+    return {count,p95,p99,stalls,maxStallMs:worst,period64:phaseSummary(),
       slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
@@ -189,7 +200,13 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){
           const cost=device.pcPipelineCost?.();
-          slow.push([stats.presented,gap,(cost?.count||0)-lastLazy,(cost?.paceMs||0)-lastPace,Math.round(wait.queueMs),Math.round(wait.browserMs),canvasMs,...(gpuCalls||[null,null,null])]);
+          const compiles=(cost?.count||0)-lastLazy;
+          const pace=(cost?.paceMs||0)-lastPace;
+          if(gap<=250 && compiles===0 && pace===0 && wait.queueMs+wait.browserMs+canvasMs<=10){
+            phaseCounts[stats.presented%64]++;
+            phaseSamples++;
+          }
+          slow.push([stats.presented,gap,compiles,pace,Math.round(wait.queueMs),Math.round(wait.browserMs),canvasMs,...(gpuCalls||[null,null,null])]);
           if(slow.length>12)slow.shift();
         }
       }

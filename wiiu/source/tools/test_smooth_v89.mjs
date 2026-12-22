@@ -86,3 +86,19 @@ assert.equal(capped.stats.displayed,6);
 assert.equal(capped.stats.displaySkipped,6);
 assert.equal(capped.intervals().count,11);
 console.log("PASS 30 FPS presentation skips canvas copies while counting all renderer frames");
+
+const rhythm=createPresenter(device);
+rhythm.configure(canvas,{});
+for(let frame=1;frame<=260;frame++){
+ const long=frame%64===4 && frame>4;
+ clock+=long?170:17;
+ if(frame===68)rhythm.addWait(20,0);
+ if(frame===132)cost.count++;
+ rhythm.acquire(canvas,frame);
+ rhythm.release(frame);
+}
+const phases=rhythm.intervals().period64;
+assert.equal(phases.phaseSamples,2);
+assert.equal(phases.peakPhase,4);
+assert.equal(phases.peakCount,2);
+console.log("PASS sustained 64-frame pattern excludes GPU waiting and new pipelines");
