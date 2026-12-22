@@ -44,8 +44,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
   return total;
  };
   let until=0, sinceBreak=0, byteBreaks=0, loadFences=0, loadBytes=0;
-  const largeAllocationPace = typeof Module!=="undefined" && Module.pcLargeAllocationPace;
-  let preFences=0, largest=0, lastSerial=0, largeLoadStarts=0;
+  let preFences=0, largest=0, lastSerial=0;
   function checkpoint(handle) {
     sinceBreak=0;
     lastSerial=submitted;
@@ -55,23 +54,14 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     return wait ? wait.then(pause) : pause();
   }
   function texture(desc, handle) {
-    if (handle!==undefined && !lost) {
-      const now=performance.now();
-      const windowOpen=now<until;
-      const n=windowOpen || (largeAllocationPace && !acquired) ? bytes(desc) : 0;
-      if (!windowOpen && n>=8*1024*1024 && largeAllocationPace && !acquired) {
-        until=now+5000;
-        sinceBreak=0;
-        largeLoadStarts++;
-      }
-      if (now<until) {
-        loadBytes+=n;
-        sinceBreak+=n;
-        largest=Math.max(largest,sinceBreak);
-        if (!acquired && sinceBreak>=8388608) {
-          byteBreaks++;
-          return checkpoint(handle);
-        }
+    if (until && performance.now()<until && handle!==undefined && !lost) {
+      const n=bytes(desc);
+      loadBytes+=n;
+      sinceBreak+=n;
+      largest=Math.max(largest,sinceBreak);
+      if (!acquired && sinceBreak>=8388608) {
+        byteBreaks++;
+        return checkpoint(handle);
       }
     }
     if (desc.format !== "rg11b10ufloat" || desc.dimension !== "2d" ||
@@ -190,6 +180,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, largeLoadStarts, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }

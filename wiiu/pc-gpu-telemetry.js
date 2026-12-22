@@ -12,7 +12,6 @@ function pcGpuTelemetry(device){
  let textureStack=null;const track=(t,k)=>{const v=small.get(t);if(v){textureUse[k]++;v[k]=true;}};
  if(trace){wrap(device,"createCommandEncoder",(enc)=>{const orig=enc.copyTextureToTexture;if(typeof orig==="function")enc.copyTextureToTexture=function(src,dst,size){const result=orig.call(this,src,dst,size);track(src.texture,"copySource");track(dst.texture,"copyDest");return result;};});const upload=device.queue.writeTexture;if(typeof upload==="function")device.queue.writeTexture=function(dst,...args){const result=upload.call(this,dst,...args);track(dst.texture,"uploads");return result;};}let burstStart=performance.now(),burstTextures=0,burstBytes=0;
  const snapshotFormats=()=>Object.fromEntries([...formats.entries()].sort((a,b)=>b[1][0]-a[1][0]).slice(0,12));
- device.pcLiveTextureBytes=()=>counters.textureBytesEstimated-counters.textureBytesDestroyed;
  if(Module.pcBurstGuard)device.pcGpuPressure=()=>({textures:counters.texturesCreated,bytes:counters.textureBytesEstimated,submits:counters.submits});
  const burst=()=>{if(trace){const now=performance.now(),dt=now-burstStart;const n=counters.texturesCreated-burstTextures,b=counters.textureBytesEstimated-burstBytes;emit("gpuBurst",{...snapshot(),windowMs:Math.round(dt),windowTextures:n,windowBytes:b,formats:snapshotFormats(),textureUse:{...textureUse},textureStack,shapes:Object.fromEntries([...shapes].sort((a,b)=>b[1]-a[1]).slice(0,8))});if(dt>=500){burstStart=now;burstTextures=counters.texturesCreated;burstBytes=counters.textureBytesEstimated;}}};
  const bytes=d=>{

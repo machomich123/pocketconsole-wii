@@ -1,6 +1,6 @@
 // Only Cemu's private stagingTmp handles can take this route. A CPU write
 // snapshots its bytes immediately. GPU-only copies remain encoder ordered.
-function pcRaceTransfer(device, report, observe = null, reduce = false, compact = false) {
+function pcRaceTransfer(device, report, observe = null, reduce = false) {
   let serial=0;
   function mark(phase,bytes,part=0){
     if(observe)observe({serial:++serial,phase,bytes,part});
@@ -16,15 +16,14 @@ function pcRaceTransfer(device, report, observe = null, reduce = false, compact 
   const scaled=new WeakSet(), views=new WeakSet();
   const group=['depth32float:23','r32float:6','rg32float:23','r32float:23'];
   let atlas=false, active=false, lastUpload=null;
-  const scale=compact?4:2;
-  const target=side/scale;
+  const target=side/2;
   function shrink(bytes,pixelBytes,pitch=side*pixelBytes,offset=0) {
     const src=new Uint32Array(bytes.buffer,bytes.byteOffset+offset,
       (bytes.byteLength-offset)>>>2);
     const words=pixelBytes/4, out=new Uint32Array(target*target*words);
     for(let y=0,k=0;y<target;y++) {
-      let i=(scale*y+scale/2)*(pitch/4)+(scale/2)*words;
-      for(let x=0;x<target;x++,i+=scale*words) {
+      let i=(2*y+1)*(pitch/4)+words;
+      for(let x=0;x<target;x++,i+=2*words) {
         out[k++]=src[i];
         if(words===2)out[k++]=src[i+1];
       }
@@ -77,9 +76,8 @@ function pcRaceTransfer(device, report, observe = null, reduce = false, compact 
       if(d.usage===23 && d.format!=='depth32float'){fresh.add(t);lastUpload=t;}
       const view=t.createView.bind(t);
       t.createView=(...args)=>{const v=view(...args);views.add(v);fresh.delete(t);return v};
-      stats.hostSide=target;
       const cost=d.format==='rg32float'?2*unit:unit;
-      stats.logical+=cost;stats.physical+=cost/(scale*scale);stats.scaled++;
+      stats.logical+=cost;stats.physical+=cost/4;stats.scaled++;
       report({...stats});
       return t;
     }
@@ -156,10 +154,10 @@ function pcRaceTransfer(device, report, observe = null, reduce = false, compact 
         if(!attachments.every(match))throw new Error("Mixed race surface dimensions");
         const pass=begin(d),viewport=pass.setViewport.bind(pass),scissor=pass.setScissorRect.bind(pass);
         stats.passes++;
-        pass.setViewport=(x,y,w,h,z0,z1)=>viewport(x/scale,y/scale,w/scale,h/scale,z0,z1);
+        pass.setViewport=(x,y,w,h,z0,z1)=>viewport(x/2,y/2,w/2,h/2,z0,z1);
         pass.setScissorRect=(x,y,w,h)=>{
-          const left=Math.floor(x/scale),top=Math.floor(y/scale);
-          return scissor(left,top,w?Math.ceil((x+w)/scale)-left:0,h?Math.ceil((y+h)/scale)-top:0);
+          const left=Math.floor(x/2),top=Math.floor(y/2);
+          return scissor(left,top,w?Math.ceil((x+w)/2)-left:0,h?Math.ceil((y+h)/2)-top:0);
         };
         return pass;
       };
@@ -191,7 +189,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false, compact 
       if(!s)return copy(layout,dst,size);
       if(s.forTexture && s.forTexture===t && unused && !layout.offset && full(dst,size)
          && layout.bytesPerRow===s.desc.size/side) {
-        const pitch=layout.bytesPerRow/scale, rows=Math.min(target,Math.floor(1048576/pitch));
+        const pitch=layout.bytesPerRow/2, rows=1048576/pitch;
         for(let y=0;y<target;y+=rows){
           mark('stripe.begin',s.desc.size,1+y/rows);
           q.writeTexture({...dst,origin:[0,y,0]},s.bytes.subarray(y*pitch,(y+rows)*pitch),
