@@ -56,7 +56,7 @@ const DEFAULTS = {
   audioChannels: "stereo",
   overlayPos: "off",
   overlayColor: "#ffffff",
-  overlayScale: "109",
+  overlayScale: "110",
   ovFps: true,
   ovDraws: false,
   ovCpu: true,
@@ -1111,7 +1111,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=109":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=110":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1156,7 +1156,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     ? new Int32Array(new SharedArrayBuffer(4)) : null;
   window.pcFrameProbe=preset==="safe" && typeof SharedArrayBuffer==="function" ? new SharedArrayBuffer(48) : null;
   window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:false,shaderModuleCache:16,serialCompile:query.has("serialcompile"),fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:false,isolatedPace:preset==="safe",shaderModuleCache:16,serialCompile:query.has("serialcompile"),fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1179,6 +1179,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcSoftSwizzle: query.has("softswizzle"),
     pcLowMem: query.has("lowmem"),
     pcLazyShader: query.has("lazyshader"),
+    pcIsolatedPace: preset==="safe",
     pcPacedGpu: query.has("pacedgpu"),
     pcSmooth: smooth,
     pcSmoothGate: pcSmoothGate?.buffer||null,
@@ -1205,7 +1206,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=109":"cemu_web-1792m.wasm?v=109"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=110":"cemu_web-1792m.wasm?v=110"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
@@ -1277,11 +1278,26 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRecord?.("Game entry dispatched");
 }
 
+function pcFinishStop() {
+  window.pcRunStop?.();
+  location.reload();
+}
 function stopEmulator() {
   if (!running) return;
-  if (settings.confirmStop && !confirm(t("stop.confirm"))) return;
-  window.pcRunStop?.();location.reload();
+  const dialog = document.querySelector("#pcStopDialog");
+  if (dialog.open) return;
+  window.pcRunStopPrompt?.("opened");
+  if (!settings.confirmStop) {
+    pcFinishStop();
+    return;
+  }
+  dialog.returnValue = "";
+  dialog.showModal();
 }
+document.querySelector("#pcStopDialog").addEventListener("close", (event) => {
+  if (event.currentTarget.returnValue === "stop") pcFinishStop();
+  else window.pcRunStopPrompt?.("cancelled");
+});
 
 // mouse-look hint
 function showLockHint(locked) {

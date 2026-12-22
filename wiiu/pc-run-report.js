@@ -107,7 +107,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"109",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"110",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -260,6 +260,11 @@ window.pcShortReport=()=>{
  return "PCLOG 1 "+JSON.stringify(result);
 };
 window.pcRunFail=reason=>{if(run){persistHistory(true);run.state="failed";if(!run.firstFault||(run.firstFault.data==="Error: [object ErrorEvent]"&&String(reason).includes("RuntimeError")))run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
+window.pcRunStopPrompt=phase=>{
+ if(!run)return;
+ persistHistory(true);
+ event("stopPrompt",phase,true);
+};
 window.pcRunStop=()=>{if(run){persistHistory(true);run.state="stopped";event("stop","User stopped",true)}};
 window.addEventListener("pagehide",()=>{event("pagehide",document.visibilityState,true)});
 document.addEventListener("visibilitychange",()=>{event("visibility",document.visibilityState,true)});

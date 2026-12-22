@@ -166,7 +166,7 @@ function pcInstallSwizzle(device){
   const job=paceTail.then(async()=>{
    const now=performance.now();if(now-windowAt>=50){windowAt=now;windowCount=0;}
    const presented=typeof pcPresenter==="undefined"?0:pcPresenter?.stats?.presented||0;
-   if(smoothActive && compiled>compiledAtLastPace && compiled-compiledAtLastPace<4 && now-lastCompileAt>=100 && presented-lastCompileFrame>=2){
+   if((smoothActive||Module.pcIsolatedPace) && compiled>compiledAtLastPace && compiled-compiledAtLastPace<4 && now-lastCompileAt>=100 && presented-lastCompileFrame>=2){
     cost.isolated=(cost.isolated||0)+compiled-compiledAtLastPace;
     compiledAtLastPace=compiled;
    }
