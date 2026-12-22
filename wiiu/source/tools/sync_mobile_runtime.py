@@ -37,6 +37,7 @@ ALL_WORKER_FLAGS = [
     ("pcLazyShader", "!!Module[\"pcLazyShader\"]"),
     ("pcLoadPace", "!!Module[\"pcLoadPace\"]"),
     ("pcPresent30", "!!Module[\"pcPresent30\"]"),
+    ("pcReusePipelines", "!!Module.pcReusePipelines"),
     ("pcIsolatedPace", "!!Module.pcIsolatedPace"),
     ("pcPacedGpu", "!!Module[\"pcPacedGpu\"]"),
     ("pcCompactShaderCache", "!!Module.pcCompactShaderCache"),

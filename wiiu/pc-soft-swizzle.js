@@ -48,8 +48,8 @@ function pcRewriteSwizzle(code, mappings) {
  return helpers.size?result+"\n"+[...helpers.values()].join("\n")+"\n":result;
 }
 function pcInstallSwizzle(device){
- // The loading path stays on V88 pacing. No shader-store access, descriptor
- // serialization or weak pipeline entries until the C++ gate has opened.
+ // The smooth gate controls persistent shader-store access. The safe preset
+ // can separately enable exact in-session reuse without storage I/O.
  let smoothActive=false;
  if(Module.pcSmooth){
   const gate=Module.pcSmoothGate?new Int32Array(Module.pcSmoothGate):null;
@@ -206,7 +206,7 @@ function pcInstallSwizzle(device){
  const ids=new WeakMap(),recent=new Map();
  let nextId=0;
  function pipelineKey(desc){
-  if(!smoothActive||typeof WeakRef!=="function"||!desc.layout||desc.layout==="auto")return;
+  if(!(smoothActive||Module.pcReusePipelines)||typeof WeakRef!=="function"||!desc.layout||desc.layout==="auto")return;
   function id(obj){if(!ids.has(obj))ids.set(obj,++nextId);return ids.get(obj);}
   try{
    const key=JSON.stringify({...desc,layout:id(desc.layout),
@@ -229,7 +229,14 @@ function pcInstallSwizzle(device){
  function compile(desc){
   const key=pipelineKey(desc);
   const cached=key&&recent.get(key)?.deref();
-  if(cached){cost.pipelineHits=(cost.pipelineHits||0)+1;return cached;}
+  if(cached){
+   cost.pipelineHits=(cost.pipelineHits||0)+1;
+   const ref=recent.get(key);
+   recent.delete(key);
+   recent.set(key,ref);
+   return cached;
+  }
+  if(key)cost.pipelineMisses=(cost.pipelineMisses||0)+1;
   const id=++compiling;
   // These milestones bracket the real native compiler, including when a worker is terminated inside it.
   if(id<=5||id%10===0)log("compile begin "+id+" deferred="+deferred+" compiled="+compiled);
@@ -238,6 +245,7 @@ function pcInstallSwizzle(device){
   const p=buildNative(desc,pipelineCreate);compiled++;
   const elapsed=(globalThis.performance?.now()??0)-before;
   if(key){
+   recent.delete(key);
    recent.set(key,new WeakRef(p));
    if(recent.size>128)recent.delete(recent.keys().next().value);
   }
