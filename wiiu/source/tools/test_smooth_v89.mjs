@@ -73,3 +73,16 @@ assert.equal(summary.slow.length,12);
 assert.deepEqual([...summary.slow.at(-1)],[16,125,3,48,0,0]);
 assert.equal(summary.stalls,0);
 console.log("PASS slow frame history synchronized with pipeline counts and pacing");
+
+const capped=createPresenter(device,{maxFps:30});
+capped.configure(canvas,{});
+for(let i=0;i<12;i++){
+ clock+=17;
+ capped.acquire(canvas,i);
+ capped.release(i);
+}
+assert.equal(capped.stats.presented,12);
+assert.equal(capped.stats.displayed,6);
+assert.equal(capped.stats.displaySkipped,6);
+assert.equal(capped.intervals().count,11);
+console.log("PASS 30 FPS presentation skips canvas copies while counting all renderer frames");

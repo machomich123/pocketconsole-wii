@@ -1,8 +1,8 @@
 // Keep the render target valid across JSPI suspension. Cemu releases the
 // frame handle in SwapBuffers after submitting the final rendering commands.
-function pcCreatePresenter(device) {
+function pcCreatePresenter(device, {maxFps=0}={}) {
   const contexts = new WeakMap(), frames = new Map();
-  const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0 };
+  const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0, displayed:0, displaySkipped:0 };
   // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
   const bins=new Uint32Array(1101);
   let previous=0, count=0, stalls=0, worst=0;
@@ -52,13 +52,21 @@ function pcCreatePresenter(device) {
     if (!state.current || state.tex !== tex || ctx.canvas.width !== tex.width ||
         ctx.canvas.height !== tex.height) { stats.stale++; return; }
     try {
-      const enc = device.createCommandEncoder();
-      const target = ctx.getCurrentTexture();
-      enc.copyTextureToTexture({texture:tex},{texture:target},
-        {width:tex.width,height:tex.height,depthOrArrayLayers:1});
-      device.queue.submit([enc.finish()]);
-      stats.presented++;
       const now=globalThis.performance?.now()??0;
+      // Keep all game rendering and guest timing. Only omit the final canvas copy.
+      const display = !maxFps || state.nextDisplay === undefined || now >= state.nextDisplay;
+      if (display) {
+        const enc = device.createCommandEncoder();
+        const target = ctx.getCurrentTexture();
+        enc.copyTextureToTexture({texture:tex},{texture:target},
+          {width:tex.width,height:tex.height,depthOrArrayLayers:1});
+        device.queue.submit([enc.finish()]);
+        if (maxFps) state.nextDisplay = now + 1000 / maxFps;
+        stats.displayed++;
+      } else {
+        stats.displaySkipped++;
+      }
+      stats.presented++;
       if(previous){
         const gap=Math.round(now-previous);
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;

@@ -36,6 +36,7 @@ ALL_WORKER_FLAGS = [
     ("pcLowMem", "!!Module[\"pcLowMem\"]"),
     ("pcLazyShader", "!!Module[\"pcLazyShader\"]"),
     ("pcLoadPace", "!!Module[\"pcLoadPace\"]"),
+    ("pcPresent30", "!!Module[\"pcPresent30\"]"),
     ("pcPacedGpu", "!!Module[\"pcPacedGpu\"]"),
     ("pcLeanShaders", "!!Module[\"pcLeanShaders\"]"),
     ("pcShaderTrace", "!!Module[\"pcShaderTrace\"]"),
@@ -280,6 +281,9 @@ def main():
         prefix = yield_helper + "\n" if name == "wgr_yield" else ""
         s, count = re.subn(pattern, lambda _: prefix + replacement, s, count=1)
         assert count or replacement in s, f"Missing renderer yield {name}"
+
+    s = s.replace("pcPresenter=pcCreatePresenter(device);",
+                  'pcPresenter=pcCreatePresenter(device,{maxFps:Module["pcPresent30"]?30:0});')
 
     mjs_path.write_text(s, encoding="utf-8")
     # Syntax-check the resulting JS with node --check!
