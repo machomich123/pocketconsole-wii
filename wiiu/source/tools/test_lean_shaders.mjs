@@ -5,7 +5,7 @@ const pass={setPipeline(p){assert.ok(p.native);active=p},setBindGroup(){},draw()
 const nativeShader=d=>({native:true,d,id:++shaderCount});
 const nativePipeline=d=>{assert.ok(d.vertex.module.native);if(d.fragment)assert.ok(d.fragment.module.native);return{native:true,d,id:++pipelineCount}};
 const d={createTexture(){return{createView(desc){return{desc}}}},createBindGroup(desc){return{desc}},createShaderModule:nativeShader,createRenderPipeline:nativePipeline,createRenderPipelineAsync(desc){return Promise.resolve(nativePipeline(desc))},createComputePipeline(desc){assert.ok(desc.compute.module.native);return{native:true}},createCommandEncoder(){return{beginRenderPass(){return pass}}}};
-const ctx=vm.createContext({Module:{pcLeanShaders:true,pcLazyShader:true,pcShaderTrace:true,print:s=>logs.push(s)},console});
+const ctx=vm.createContext({Module:{pcLeanShaders:true,pcCompactShaderCache:process.argv.includes("--compact"),pcLazyShader:true,pcShaderTrace:true,print:s=>logs.push(s)},console});
 vm.runInContext(src,ctx);ctx.pcInstallSwizzle(d);
 const code="@group(1) @binding(2) var tex: texture_2d<f32>; fn f(){let p=textureSample(tex,s,vec2<f32>(0.0));}";
 const base=d.createShaderModule({code});
@@ -21,5 +21,9 @@ d.createComputePipeline({compute:{module:base}});assert.equal(shaderCount,2);
 d.createRenderPipeline({layout:"auto",vertex:{module:base}});assert.equal(shaderCount,2);
 for(let i=0;i<20;i++)d.createRenderPipeline({layout:"auto",vertex:{module:d.createShaderModule({code:code+"//"+i})}});
 d.createRenderPipeline({layout:"auto",vertex:{module:base}});assert.equal(shaderCount,23);
+const counters=d.pcPipelineCost();
+assert.equal(counters.nativeModules,process.argv.includes("--compact")?8:16);
+assert.equal(counters.nativeCreated,23);
+assert.ok(counters.nativeEvictions>0 && counters.nativeHits>0);
 assert.ok(logs.some(x=>x.includes("native begin 1")));assert.ok(logs.some(x=>x.includes("native end 1")));
 console.log("PASS 51 unused/logical shaders allocate zero native modules; deferred variant, compute, auto layout and bounded eviction");

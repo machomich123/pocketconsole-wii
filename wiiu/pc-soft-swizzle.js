@@ -105,10 +105,10 @@ function pcInstallSwizzle(device){
  const shaderCreate=device.createShaderModule.bind(device);
  const lean=!!Module["pcLeanShaders"];
  const trace=!!Module["pcShaderTrace"];
- let nativeCreated=0,logicalCreated=0;
+ let nativeCreated=0,logicalCreated=0,nativeHits=0,nativeEvictions=0;
  // Do not allocate a native WebGPU shader for unused base or swizzle variants.
- // Keep only a bounded LRU of materialized modules on the JS side (16 keeps shared VS hot without thrashing MTLLibrary).
- const nativeCache=new Map(),limit=16;
+ // Hold fewer native module references in the memory-constrained preset.
+ const nativeCache=new Map(),limit=Module.pcCompactShaderCache?8:16;
  const hash=code=>{let h=2166136261;for(let i=0;i<code.length;i++)h=Math.imul(h^code.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,"0");};
  function makeShader(desc){
   const mod=lean?{}:shaderCreate(desc);
@@ -118,10 +118,10 @@ function pcInstallSwizzle(device){
  function nativeModule(mod){
   if(!lean||!mod)return mod;
   const info=modules.get(mod);if(!info)return mod;
-  if(nativeCache.has(mod)){const v=nativeCache.get(mod);nativeCache.delete(mod);nativeCache.set(mod,v);return v;}
+  if(nativeCache.has(mod)){nativeHits++;const v=nativeCache.get(mod);nativeCache.delete(mod);nativeCache.set(mod,v);return v;}
   const v=shaderCreate(info.desc);nativeCreated++;
   nativeCache.set(mod,v);
-  if(nativeCache.size>limit)nativeCache.delete(nativeCache.keys().next().value);
+  if(nativeCache.size>limit){nativeCache.delete(nativeCache.keys().next().value);nativeEvictions++;}
   return v;
  }
  function nativeDesc(d){
@@ -143,7 +143,7 @@ function pcInstallSwizzle(device){
  let deferred=0,compiled=0,compiling=0;
  const cost={count:0,createMs:0,maxCreateMs:0,pauses:0,paceMs:0,maxPaceMs:0};
  device.pcPipelineCounters=cost;
- device.pcPipelineCost=()=>({...cost,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
+ device.pcPipelineCost=()=>({...cost,nativeModules:nativeCache.size,nativeCreated,nativeHits,nativeEvictions,createMs:Math.round(cost.createMs),paceMs:Math.round(cost.paceMs)});
  const lazy=!!Module["pcLazyShader"];
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;

@@ -38,6 +38,7 @@ ALL_WORKER_FLAGS = [
     ("pcLoadPace", "!!Module[\"pcLoadPace\"]"),
     ("pcPresent30", "!!Module[\"pcPresent30\"]"),
     ("pcPacedGpu", "!!Module[\"pcPacedGpu\"]"),
+    ("pcCompactShaderCache", "!!Module.pcCompactShaderCache"),
     ("pcLeanShaders", "!!Module[\"pcLeanShaders\"]"),
     ("pcShaderTrace", "!!Module[\"pcShaderTrace\"]"),
     ("pcAttachmentFix", "!!Module[\"pcAttachmentFix\"]"),
