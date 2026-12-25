@@ -189,7 +189,7 @@ function pcInstallSwizzle(device){
        if(timedOut)cost.fenceTimeouts=(cost.fenceTimeouts||0)+1;
        cost.maxWaitMs=Math.max(cost.maxWaitMs||0,Math.round(performance.now()-start));
       }finally{clearTimeout(timer);}
-    const breather=loading?48:compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
+    const breather=loading?48:compiledBurst>=4?(Module.pcGpFast?16:48):Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
     cost.pauses++;cost.paceMs+=windowAt-start;
