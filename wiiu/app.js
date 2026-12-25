@@ -1127,6 +1127,8 @@ async function startEmulator(path, gameUrl, info = {}) {
       gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(rp)),rp].join("\n");
       window.pcRecord?.("P1 AI (CalcAI) patch_p1ai.asm enabled");
     }
+  } else {
+    gfxEnv=gfxEnv.split("\n").filter(l=>l&&!l.startsWith("graphicPacks/PocketConsoleP1AI/")).join("\n");
   }
 
   running = { path, ...info };
