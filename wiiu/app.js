@@ -1156,8 +1156,8 @@ async function startEmulator(path, gameUrl, info = {}) {
   const noJit = preset==="safe" || !!info.forceInterpreter || !settings.jit || +settings.cpuMode === 0 || gp?.cpuMode === "Single-core interpreter" || query.has("nojit");
   const raceJit = smooth && !noJit && query.has("mem1792") && query.has("racejit");
   const gpPacing = raceJit && query.has("gpsteady");
-  const gpFast = raceJit && query.has("gpfast");
-  const jitCaps = gpFast ? [60,4096,64] : raceJit ? [30,3072,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
+  const gpFast = raceJit && (query.has("gpfast") || !query.has("v119cap"));
+  const jitCaps = gpFast ? [60,6144,64] : raceJit ? [30,3072,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
   pcSmoothGate=smooth && !noJit && typeof SharedArrayBuffer==="function"
     ? new Int32Array(new SharedArrayBuffer(4)) : null;
   window.pcRequestRaceThreads=()=>module?._cemu_web_dump_threads?.();
