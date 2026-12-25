@@ -1118,6 +1118,16 @@ async function startEmulator(path, gameUrl, info = {}) {
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
     window.pcRecord?.(query.has("ultralow")?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
   }
+  if(query.has("p1ai")&&/^000500001010ec00$/i.test(String(info.titleId||""))){
+    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=126"),fetch("./assets/mk8_p1_ai/patches.txt?v=126")]);
+    if(r.ok&&p.ok){
+      const rp="graphicPacks/PocketConsoleP1AI/rules.txt";
+      await writeOpfsText("cemu/"+rp,await r.text());
+      await writeOpfsText("cemu/graphicPacks/PocketConsoleP1AI/patches.txt",await p.text());
+      gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(rp)),rp].join("\n");
+      window.pcRecord?.("P1 AI (CalcAI) patch enabled");
+    }
+  }
 
   running = { path, ...info };
   ensureAudio();
