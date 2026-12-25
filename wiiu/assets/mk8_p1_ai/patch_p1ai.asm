@@ -1,5 +1,5 @@
 [MK8_P1_AI_V81]
-moduleMatches = 0x4DD74133, 0xB0B72984, 0xC9DFF862 ; Turbo_0005000e1010ec00_v81.rpx
+moduleMatches = rpx
 
 ; 1) Force KartDirector::CalcAI to run for Player 1
 0x02191420 = nop
