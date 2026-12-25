@@ -12,33 +12,16 @@ export function bindMobilePad(input){
  document.getElementById('pcPadToggle').addEventListener('click',e=>{all();panel.hidden=!panel.hidden;e.currentTarget.textContent=panel.hidden?'Show controls':'Hide controls'});
  const autoBtn=document.getElementById('autoDriveBtn');
  if(autoBtn){
-  let autoOn=false,autoTimer=null,autoTick=0;
-  const setKey=(k,v)=>{if(input.module)input.input(k,v)};
-  const stopAuto=()=>{
-   if(autoTimer){clearInterval(autoTimer);autoTimer=null}
-   autoOn=false;autoBtn.textContent='Auto: Av';autoBtn.setAttribute('aria-pressed','false');autoBtn.style.background='';
-   setKey('KeyX',false);setKey('ArrowLeft',false);setKey('ArrowRight',false);setKey('Digit1',false);
-  };
-  const startAuto=()=>{
-   if(autoOn)return;autoOn=true;autoTick=0;
-   autoBtn.textContent='Auto: På';autoBtn.setAttribute('aria-pressed','true');autoBtn.style.background='#2e7d32';
-   setKey('KeyX',true);
-   autoTimer=setInterval(()=>{
-    if(!autoOn||!input.module)return;
-    setKey('KeyX',true);
-    const phase=autoTick%16;
-    setKey('ArrowLeft',phase===4);
-    setKey('ArrowRight',phase===12);
-    setKey('Digit1',autoTick%12===0);
-    if(autoTick%12===1)setKey('Digit1',false);
-    autoTick++;
-   },350);
-  };
-  autoBtn.addEventListener('click',()=>autoOn?stopAuto():startAuto());
-  window.addEventListener('blur',stopAuto);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAuto()});
-  if(new URLSearchParams(location.search).has('autodrive')){
-   const wait=setInterval(()=>{if(input.module){clearInterval(wait);startAuto()}},1000);
-  }
+  const q=new URLSearchParams(location.search);
+  const aiOn=q.has('p1ai')||(q.has('racejit')&&!q.has('nop1ai'));
+  autoBtn.textContent=aiOn?'AI: På':'AI: Av';
+  autoBtn.setAttribute('aria-pressed',aiOn?'true':'false');
+  autoBtn.style.background=aiOn?'#2e7d32':'';
+  autoBtn.addEventListener('click',()=>{
+   const u=new URL(location.href);
+   if(aiOn){u.searchParams.delete('p1ai');u.searchParams.set('nop1ai','1')}
+   else{u.searchParams.delete('nop1ai');u.searchParams.set('p1ai','1')}
+   location.href=u.toString();
+  });
  }
 }

@@ -1,6 +1,15 @@
-[MK8_P1_AI_V81]
+[MK8_P1_AI_Cave]
+moduleMatches = rpx
+.origin = codecave
+
+_p1_enable_ai:
+bne _back
+mr r3, r31
+bl 0x021c2cac
+_back:
+b 0x021c0bf8
+
+[MK8_P1_AI_Hook]
 moduleMatches = rpx
 
-; Disable finish-line guard (0x021debfc: beq +0x3c) before bl 0x021c2cac (changeToCPU)
-; Keeps the already-AI guard at 0x021dec04 so handoff runs cleanly once per racer.
-0x021debfc = nop
+0x021c0bf4 = b _p1_enable_ai
