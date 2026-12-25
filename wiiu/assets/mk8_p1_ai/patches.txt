@@ -3,7 +3,3 @@ moduleMatches = 0x4DD74133 ; Turbo_0005000e1010ec00_v81.rpx CRC32
 
 ; Force KartDirector::CalcAI to run for all karts including Player 1
 0x02191420 = nop
-
-; Force helper 0x021b6e40 (isHuman/skipCalcAI?) to return 0 for all callers
-0x021b6e40 = li r3, 0
-0x021b6e44 = blr
