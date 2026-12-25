@@ -1123,8 +1123,8 @@ async function startEmulator(path, gameUrl, info = {}) {
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
     window.pcRecord?.(query.has("ultralow")?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
   }
-  if(query.has("p1ai")&&/^000500001010ec00$/i.test(String(info.titleId||""))){
-    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=151"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=151")]);
+  if((query.has("p1ai")||(query.has("racejit")&&!query.has("nop1ai")))&&/^000500001010ec00$/i.test(String(info.titleId||""))){
+    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=152"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=152")]);
     if(r.ok&&p.ok){
       const rp="graphicPacks/PocketConsoleP1AI/rules.txt";
       await writeOpfsText("cemu/"+rp,await r.text());
