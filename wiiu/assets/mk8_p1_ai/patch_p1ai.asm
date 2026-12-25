@@ -1,7 +1,9 @@
 [MK8_P1_AI_V81]
 moduleMatches = 0x4DD74133, 0xB0B72984, 0xC9DFF862 ; Turbo_0005000e1010ec00_v81.rpx
 
-; In KartInfo init (0x021bc3dc..0x021bc3ec):
-;   srwi r10, r7, 5      ; isCPU = (driverType == 1)
-;   stb r10, 0x67(r30)   ; kartInfo->isCPU
-0x021bc3e8 = li r10, 1
+; In-race AI activation (0x0218f990..0x0218f9d4):
+;   lbz   r8, 0x66(r30)   ; isHuman
+;   cmpwi r8, 0
+;   bne   0x0218f9d8      ; skip setIsCPU(1) + activateAI for human
+; Nopping 0x0218f998 activates MK8's native CPU AI on Player 1 ONLY in-race!
+0x0218f998 = nop
