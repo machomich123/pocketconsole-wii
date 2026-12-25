@@ -1,6 +1,17 @@
 import json,tempfile,pathlib,unittest
-from replay_run import load_report,compare_envelope,compare_burst,quality_gate,compare_reference,compare_time_trial_hud,score_marked_race,matches_solo_menu,periodic_stall_probes,summarize_thread_probe
+from replay_run import load_report,compare_envelope,compare_burst,compare_loading_envelope,quality_gate,compare_reference,compare_time_trial_hud,score_marked_race,matches_solo_menu,periodic_stall_probes,summarize_thread_probe
 class ReplayTest(unittest.TestCase):
+ def test_phone_load_requires_peak_in_one_stalled_frame(self):
+  target={"emergency":{"loadTail":[[0,10,None,None,None,71,160,0,0,0,0,0,0],
+   [6000,10,None,None,None,145,539,0,0,0,0,0,6000]]}}
+  def sample(ms,frame,pipelines,mib):
+   return {"ms":ms,"gpuActivity":{"pipelinesCreated":pipelines,"textureBytesEstimated":mib*1048576,
+    "textureBytesDestroyed":0,"queueGuard":{"presentation":{"presented":frame}}}}
+  baseline=sample(100,20,150,71)
+  self.assertTrue(compare_loading_envelope(target,[baseline,sample(6500,20,540,145)])["matched"])
+  self.assertFalse(compare_loading_envelope(target,[baseline,sample(6500,20,540,130),sample(7000,21,550,145)])["matched"])
+  self.assertFalse(compare_loading_envelope(target,[baseline,sample(20000,20,540,145)])["matched"])
+  self.assertTrue(compare_loading_envelope(target,[baseline,sample(14500,20,150,71),sample(20000,20,540,145)])["matched"])
  def test_thread_probe_keeps_signed_sleep_deadline(self):
   result=summarize_thread_probe({"ms":290,"data":{"id":2,"frame":7990,"gap":114,"lines":[
    [291,"  alarm callback: 00000000 sequence=312"],

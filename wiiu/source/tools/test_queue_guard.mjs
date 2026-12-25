@@ -4,7 +4,10 @@ import vm from 'node:vm';
 
 const read = name => readFileSync(new URL('../../' + name, import.meta.url), 'utf8');
 const source = read('pc-queue-guard.js');
-assert.ok(read('build/cemu_web-mobile.js').includes(source.trim()));
+const bundled = read('build/cemu_web-mobile.js');
+assert.ok(bundled.includes(source.trim()));
+assert.ok(bundled.includes('pcGrandPrixPacing:!!Module["pcGrandPrixPacing"]'));
+assert.ok(bundled.includes('Module["pcGrandPrixPacing"]=!!msgData.pcGrandPrixPacing'));
 const frameProbe = new Int32Array(new SharedArrayBuffer(60));
 const install = vm.runInNewContext(source + '\npcInstallQueueGuard', {
   setTimeout, clearTimeout, performance, Module: {pcFrameProbe: frameProbe.buffer}
@@ -49,6 +52,29 @@ for (const limit of [2, 4, 8]) {
   }
 }
 console.log('15 queue guard cases passed');
+
+{
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const installSteady = vm.runInNewContext(source + '\npcInstallQueueGuard', {
+    setTimeout, clearTimeout, performance, Module: {pcGrandPrixPacing:true,pcSmoothGate:gate.buffer}
+  });
+  const fence = Promise.withResolvers();
+  const queue = {submit() {}, onSubmittedWorkDone: () => fence.promise};
+  const guard = installSteady({queue,lost:new Promise(() => {})}, () => {}, 8);
+  for(let i=0;i<4;i++)queue.submit([]);
+  assert.equal(guard.renderDrain(), undefined);
+  assert.equal(guard.stats().backgroundFences,0);
+  Atomics.store(gate,0,1);
+  assert.equal(guard.renderDrain(), undefined);
+  assert.equal(guard.stats().backgroundFences,1);
+  for(let i=0;i<4;i++)queue.submit([]);
+  const wait=guard.renderDrain();
+  assert.ok(wait);
+  assert.equal(guard.stats().steadyWaits,1);
+  fence.resolve();
+  await wait;
+  assert.equal(guard.stats().completed,4);
+}
 
 // Exercise the real Wasm bridge with no renderer yields, as in the V30 stall.
 const runtime = read('build/cemu_web-mobile.js');

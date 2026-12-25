@@ -1,6 +1,6 @@
 # PocketConsole – testplan for iPhone
 
-Dette er en testgren basert på V40. Ingen endringer i produksjon. Målet er å identifisere årsaken til avbruddet ved baneinnlasting med så få forsøk på telefonen som mulig.
+Grand Prix med CPU-motstandere er hovedtesten for Mario Kart 8. Målet er 60 FPS uten synlige hakk og stabil innlasting på fysisk iPhone. PC-testene måler innlasting og bildeflyt hver for seg. Time Trials brukes som en egen kontroll når vi undersøker hva CPU-motstanderne endrer.
 
 ## 1. Opptak og kontroll
 
@@ -84,11 +84,17 @@ The preparation command checks the WASM import and export names against the exis
 
 The replay verdict includes `periodic_stall_probes` for matching gaps still in the bounded slow-frame history. A probe after frame N describes the gap before frame N+1. `first_thread_line_delay_ms` measures when the first guest-thread row reached the page after a request. Compare that delay with the remaining gap before treating the dump as evidence of what happened during the stall.
 
+Use `--grand-prix-menu-reference` with a screenshot of the mode menu showing Grand Prix selected. This confirms the mode menu before advancing. For interrupted phone reports with `loadTail`, `--require-load-envelope` also requires one sampled PC presentation gap to reach both the recorded pipeline increase and the estimated live texture size. `envelope-comparison.json` reports the closest PC gap. This measures workload coverage separately from race pacing. A matching load envelope measures WebGPU resource estimates and cannot confirm an iOS termination reason.
+
+Run `python wiiu/source/tools/host_lab.py --race-load --backend system --out race-load.json` to exercise the V118 phone counters with synthetic WebGPU work. The test initializes 71 MiB of textures, then increases the allocation to 145 MiB and builds 379 unique pipelines within a planned 6.8-second burst without presenting a frame. It streams checkpoints to `race-load.progress.jsonl`. The shader workload uses synthetic shaders and targets resource-count coverage.
+
 With a newer diagnostic kernel, `--trace-guest-alarms` adds the active guest alarm callback and the default Core 1 `OSSleepTicks` deadline to each thread snapshot. A negative `remainingTicks` means the requested guest-time deadline has passed. `--verify-stop` tests opening and cancelling the in-game Stop dialog, then confirming and recovering the saved stopped report after reload. Its result is written separately to `stop-check.json`.
 
 Use `--jit-limits MODULES KIB HITS` to compare budgets without changing the preset, the release assets, or deferred JIT activation. Verify `actualConfig.jitCaps` and the native limits in the saved report before comparing results. Run each budget alone and check both the periodic gaps and game-clock speed.
 
 The `racejit` URL flag enables the targeted MK8 comparison with `profile=smooth`. It keeps the existing load gate, uses a 30-module and 3072 KiB budget, and queues the measured recorder routine first if its instruction fingerprint matches. The run report records `jit.focusMatched`. In the replay runner, pass `--preset smooth --set-flag racejit` to exercise the release configuration.
+
+Add `gpsteady` to that profile to exercise the Grand Prix candidate. During steady drawing it starts a background fence below the existing submission limit. Loading keeps the ordinary queue waits and can trigger additional 48 ms breaks between pipeline batches. The report includes `backgroundFences`, `steadyWaits`, and `loadPauses` so each path can be checked separately. For a Grand Prix comparison use the same game, cup, engine class, warm-up frames and host configuration for each version.
 
 The closest hardware comparison uses a real iPhone with Safari, ideally the same software version and hardware. Apple's supported Safari WebDriver setup uses a connected Mac. The free pymobiledevice3 CDP bridge is a Windows candidate with a compatible Apple Mobile Device Service, USB pairing and Web Inspector enabled. Verify device discovery and accessibility with a Safari tab on the connected device before depending on the bridge. Third-party browser tabs may require their app to expose inspectable WebKit targets. Verify native file selection separately and use PocketConsole's locally saved game where possible. No real-device session was available for verification in this workspace.
 

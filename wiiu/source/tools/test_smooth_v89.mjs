@@ -57,6 +57,15 @@ assert.deepEqual(pauses,[48]);
 assert.ok(fixture.device.pcPipelineCost().isolated>=6);
 console.log("PASS identical pipeline reuse, layout and mask separation, 48 ms bursts, isolated draws");
 
+pauses.length=0;
+ctx.Module.pcGrandPrixPacing=true;
+ctx.pcQueueGuard={loading:()=>true};
+const grandPrixLoad=makeFixture();
+for(let i=1;i<=3;i++)await grandPrixLoad.draw(i);
+assert.equal(grandPrixLoad.device.pcPipelineCost().loadPauses,1);
+assert.deepEqual(pauses,[48]);
+ctx.Module.pcGrandPrixPacing=false;
+
 // Long-interval history is bounded and reports deltas since the preceding submit.
 const createPresenter=vm.runInContext(fs.readFileSync(new URL("../../pc-presenter.js",import.meta.url),"utf8")+"\npcCreatePresenter",ctx);
 const cost={count:0,paceMs:0};

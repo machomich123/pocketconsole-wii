@@ -46,6 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--reference", type=Path, help="Optional iPhone GPU lab JSON")
+    parser.add_argument("--race-load", action="store_true", help="Recreate the V118 phone loading counters with synthetic GPU work")
     parser.add_argument("--backend", choices=("software", "system"), default="software")
     args = parser.parse_args()
     server = http.server.ThreadingHTTPServer(
@@ -54,7 +55,7 @@ def main():
     url = f"http://127.0.0.1:{server.server_port}/lab.html?v=105"
     try:
         with sync_playwright() as playwright:
-            flags = ["--enable-unsafe-webgpu"]
+            flags = ["--mute-audio", "--enable-unsafe-webgpu"]
             if args.backend == "software":
                 flags.append("--use-angle=swiftshader")
             browser = playwright.chromium.launch(args=flags)
@@ -62,6 +63,32 @@ def main():
                 context = browser.new_context(service_workers="block")
                 page = context.new_page()
                 page.goto(url)
+                if args.race_load:
+                    args.out.parent.mkdir(parents=True, exist_ok=True)
+                    progress = args.out.with_suffix(".progress.jsonl")
+                    progress.write_text("", encoding="utf-8")
+                    def save_row(row):
+                        with progress.open("a", encoding="utf-8") as stream:
+                            stream.write(json.dumps(row) + "\n")
+                    page.expose_function("saveRaceLoadRow", save_row)
+                    run = page.evaluate("""() => new Promise((resolve, reject) => {
+                      const worker = new Worker('./gpu_lab.js');
+                      const rows = [];
+                      const timeout = setTimeout(() => {worker.terminate();reject(Error('race-load timeout'));},30000);
+                      worker.onmessage = ({data}) => {
+                        rows.push(data);
+                        window.saveRaceLoadRow(data).catch(() => {});
+                        if (['error','lost','done'].includes(data.type)) {
+                          clearTimeout(timeout); worker.terminate();
+                          resolve({state:data.type,rows});
+                        }
+                      };
+                      worker.postMessage('race-load');
+                    })""")
+                    args.out.write_text(json.dumps(run, indent=2), encoding="utf-8")
+                    if run["state"] != "done":
+                        raise RuntimeError(str(run["rows"][-1]))
+                    return
                 page.get_by_role("button", name="Start test").click()
                 page.locator("#upload:enabled").wait_for(timeout=110_000)
                 run = page.evaluate("(key)=>JSON.parse(localStorage.getItem(key))", STORAGE_KEY)

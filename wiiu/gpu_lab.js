@@ -93,7 +93,46 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
      report({type:'pass',mode,frames,maxGapMs:worst,ms:Math.round(performance.now()-phaseStart)});
    }finally{for(const resource of textures)resource.destroy();}
  }
- try{for(const mode of modes) {
+ async function raceLoad() {
+   const mode='race-load',textures=[],pipelines=[];
+   const baseMiB=71, targetMiB=145, pipelineCount=379, duration=6847;
+   report({type:'start',mode,baseMiB,targetMiB,pipelineCount,duration});
+   device.pushErrorScope('validation');
+   function allocate(count){
+     const encoder=device.createCommandEncoder();
+     for(let i=0;i<count;i++){
+       const texture=device.createTexture({size:[512,512],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+       textures.push(texture);
+       encoder.beginRenderPass({colorAttachments:[{view:texture.createView(),loadOp:'clear',storeOp:'store'}]}).end();
+     }
+     device.queue.submit([encoder.finish()]);
+   }
+   try{
+     for(let i=0;i<baseMiB;i+=8)allocate(Math.min(8,baseMiB-i));
+     await fence();
+     const start=performance.now(),batches=20;
+     for(let i=1;i<=batches;i++){
+       if(lost)throw Error('Device lost');
+       const target=baseMiB+Math.floor((targetMiB-baseMiB)*i/batches);
+       allocate(target-textures.length);
+       const count=Math.floor(pipelineCount*i/batches);
+       while(pipelines.length<count)pipelines.push(pipeline(pipelines.length));
+       report({type:'progress',mode,step:i,liveTextureMiB:textures.length,pipelines:pipelines.length});
+       const delay=start+duration*i/batches-performance.now();
+       if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+     }
+     await fence();
+     const error=await device.popErrorScope();
+     if(error)throw Error(error.message);
+     report({type:'pass',mode,liveTextureMiB:textures.length,pipelines:pipelines.length,ms:Math.round(performance.now()-start)});
+   }finally{for(const texture of textures)texture.destroy();}
+ }
+ try{
+ if(modes.includes('race-load')){
+   await raceLoad();
+   return true;
+ }
+ for(const mode of modes) {
    report({type:'start',mode});
    const mixed=mode==='mixed'||mode==='paced',draw=mixed||mode==='draw';
    device.pushErrorScope('validation');
@@ -145,4 +184,4 @@ async function pcLab(report, modes=['textures','pipelines','draw','mixed','paced
  return true;
 }
 
-onmessage=()=>pcLab(x=>postMessage(x)).then(()=>postMessage({type:'done'}),e=>postMessage({type:'error',message:String(e).slice(0,300)}));
+onmessage=({data})=>pcLab(x=>postMessage(x),data==='race-load'?['race-load']:undefined).then(()=>postMessage({type:'done'}),e=>postMessage({type:'error',message:String(e).slice(0,300)}));

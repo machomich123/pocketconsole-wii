@@ -5,6 +5,8 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     ? {phase:"armed", skipped:0, indexed:0} : null;
   const frameProbe = typeof Module !== "undefined" && Module.pcFrameProbe?.byteLength >= 60
     ? new Int32Array(Module.pcFrameProbe) : null;
+  const steadyGate = typeof Module !== "undefined" && Module.pcGrandPrixPacing && Module.pcSmoothGate
+    ? new Int32Array(Module.pcSmoothGate) : null;
   const frames = () => typeof pcPresenter === "undefined" ? 0 : pcPresenter?.stats.presented || 0;
   function record(phase, now) {
     probe.phase = phase;
@@ -47,6 +49,8 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
  };
   let until=0, sinceBreak=0, byteBreaks=0, loadFences=0, loadBytes=0;
   let preFences=0, largest=0, lastSerial=0;
+  let backgroundFences=0, steadyWaits=0;
+  const loading=()=>performance.now()<until;
   function checkpoint(handle) {
     sinceBreak=0;
     lastSerial=submitted;
@@ -164,6 +168,13 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       });
     },
     drain,
+    loading,
+    renderDrain() {
+      if (!steadyGate || !Atomics.load(steadyGate,0) || booting || loading()) return drain();
+      const ahead=submitted-completed;
+      if (ahead>=limit) {const wait=drain();if(wait)steadyWaits++;return wait;}
+      if (!pending && drain(Math.max(1,Math.floor(limit/2)))) backgroundFences++;
+    },
     afterWait() {
       checkpoints++;
       if (until && !acquired && !lost && submitted-lastSerial>=8 && performance.now()<until) {
@@ -188,6 +199,6 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, backgroundFences, steadyWaits, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }

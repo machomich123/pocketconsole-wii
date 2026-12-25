@@ -26,6 +26,7 @@ SHIM_FILES = [
 
 ALL_WORKER_FLAGS = [
     ("pcSmoothGate", "Module[\"pcSmoothGate\"]||null"),
+    ("pcGrandPrixPacing", "!!Module[\"pcGrandPrixPacing\"]"),
     ("pcShaderTitle", "Module[\"pcShaderTitle\"]||null"),
     ("pcSmooth", "!!Module[\"pcSmooth\"]"),
     ("pcGpuTrace", "!!Module[\"pcGpuTrace\"]"),
@@ -257,7 +258,7 @@ def main():
     yield_helper = """function pcRenderYield(vsync) {
       return Asyncify.handleAsync(async () => {
         const start = performance.now();
-        const pending = pcQueueGuard?.drain();
+        const pending = pcQueueGuard?.renderDrain();
         if (pending) await pending;
         const queueDone = performance.now();
         if (vsync && typeof requestAnimationFrame === "function") {
@@ -286,6 +287,9 @@ def main():
         prefix = yield_helper + "\n" if name == "wgr_yield" else ""
         s, count = re.subn(pattern, lambda _: prefix + replacement, s, count=1)
         assert count or replacement in s, f"Missing renderer yield {name}"
+
+    s = s.replace('const pending = pcQueueGuard?.drain();', 'const pending = pcQueueGuard?.renderDrain();')
+    assert 'const pending = pcQueueGuard?.renderDrain();' in s
 
     s = re.sub(
         r'pcPresenter=pcCreatePresenter\(device(?:,\{maxFps:[^}]+\})?\);',

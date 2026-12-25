@@ -3,9 +3,10 @@ Usage: python replay_run.py report.json --game PATH --chrome PATH --out DIRECTOR
 The archive stays on this machine. The optional range control listens on loopback only.
 """
 import argparse, json, pathlib, http.server, threading, time, urllib.parse, re, secrets, hashlib
+from collections import deque
 from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout, sync_playwright
 SITE=pathlib.Path(__file__).resolve().parents[3]
-FLAGS={"profile","racejit","nofastyield","prof","racecheck","ultralow","mem1792","mipdrop","texpool","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","drawprobe","retireafterfence"}
+FLAGS={"profile","racejit","gpsteady","nofastyield","prof","racecheck","ultralow","mem1792","mipdrop","texpool","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","drawprobe","retireafterfence"}
 KEYS={"left","right","up","down","A","B","X","Y","L","R","ZL","ZR","plus","minus","home"}
 class Handler(http.server.SimpleHTTPRequestHandler):
  def __init__(self,*a,**kw):super().__init__(*a,directory=str(SITE),**kw)
@@ -91,12 +92,13 @@ def load_report(path,base_report=None):
 def replay(args):
  if args.jit_limits and any(not 1 <= value <= limit for value,limit in zip(args.jit_limits,(200,9216,255))):
   raise ValueError("JIT limits must be within 1–200 modules, 1–9216 KiB, and 1–255 hits")
- if args.race_hud_reference and not args.solo_menu_reference:
-  raise ValueError("--race-hud-reference requires --solo-menu-reference")
+ if args.race_hud_reference and not (args.solo_menu_reference or args.grand_prix_menu_reference):
+  raise ValueError("--race-hud-reference requires a mode menu reference")
  if args.measure_race and not (args.guided or args.guided_only):
   raise ValueError("--measure-race requires --guided or --guided-only")
- if args.solo_menu_reference and not (args.guided or args.guided_only):
-  raise ValueError("--solo-menu-reference requires --guided or --guided-only")
+ mode_reference=args.solo_menu_reference or args.grand_prix_menu_reference
+ if mode_reference and not (args.guided or args.guided_only):
+  raise ValueError("A mode menu reference requires --guided or --guided-only")
  if args.host_memory:
   try:import psutil
   except ImportError as failure:raise RuntimeError("--host-memory requires psutil") from failure
@@ -171,7 +173,7 @@ def replay(args):
  samples=[]
  try:
   with sync_playwright() as p:
-   flags=["--enable-unsafe-webgpu","--disable-background-timer-throttling","--disable-renderer-backgrounding"]
+   flags=["--mute-audio","--enable-unsafe-webgpu","--disable-background-timer-throttling","--disable-renderer-backgrounding"]
    if getattr(args,"backend","system")=="software":
     flags.extend(["--use-angle=swiftshader","--enable-unsafe-swiftshader"])
    b=p.chromium.launch(executable_path=str(args.chrome) if args.chrome else None,
@@ -350,18 +352,26 @@ def replay(args):
       finally:
        cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
      snap("before-guided")
-     selected_solo=False
+     selected_mode=False
      for i in range(22):
       press("A",650);page.wait_for_timeout(2800);shot=snap("guided-"+str(i))
-      if args.solo_menu_reference and not selected_solo and matches_solo_menu(args.solo_menu_reference,shot):
-       press("down",130)
-       page.wait_for_timeout(500)
-       snap("time-trial-selected")
-       selected_solo=True
-     if args.solo_menu_reference and not selected_solo:
-      raise RuntimeError("The Time Trials selection menu did not match its visual reference")
+      if mode_reference and not selected_mode and matches_solo_menu(mode_reference,shot):
+       if args.solo_menu_reference:
+        press("down",130)
+        page.wait_for_timeout(500)
+        snap("time-trial-selected")
+       else:
+        snap("grand-prix-selected")
+       selected_mode=True
+     if mode_reference and not selected_mode:
+      raise RuntimeError("The mode selection menu did not match its visual reference")
      for i in range(args.race_wait):
       page.wait_for_timeout(5000);snap("race-wait-"+str(i))
+     if args.race_warmup_frames:
+      frame=page.evaluate("window.cemuStats?.frames ?? 0")
+      page.wait_for_function("target => (window.cemuStats?.frames ?? 0) >= target",
+                             arg=frame+args.race_warmup_frames,polling=500,timeout=120000)
+      snap("race-warmup-complete")
      press("A",10000);snap("race-gas")
      press("right",1800);snap("race-right")
      press("A",args.drive_seconds*1000);snap("race-gas2")
@@ -385,7 +395,8 @@ def replay(args):
     screenshot=args.out/"replay.png"
     page.screenshot(path=str(screenshot))
     actual=page.evaluate("window.pcRunReport()")
-    (args.out/"envelope-comparison.json").write_text(json.dumps(compare_envelope(run,actual.get("current") or {},samples),indent=2),encoding="utf8")
+    envelope=compare_envelope(run,actual.get("current") or {},samples)
+    (args.out/"envelope-comparison.json").write_text(json.dumps(envelope,indent=2),encoding="utf8")
     (args.out/"report.json").write_text(json.dumps(actual,indent=2),encoding="utf8")
     (args.out/"errors.json").write_text(json.dumps(errors,indent=2),encoding="utf8")
     target=dev.get("gpuDevice",{}).get("limits",{})
@@ -396,6 +407,11 @@ def replay(args):
     burst=compare_burst(run,trace_points)
     (args.out/"burst-comparison.json").write_text(json.dumps(burst,indent=2),encoding="utf8")
     verdict=quality_gate(run,actual.get("current") or {},samples,errors,burst)
+    if mode_reference:
+     verdict["guided_mode"]="time-trials" if args.solo_menu_reference else "grand-prix"
+    if args.require_load_envelope and not envelope["loading"]["matched"]:
+     verdict["reasons"].append("phone loading envelope was not reached during a PC presentation gap")
+     verdict["passed"]=False
     if args.measure_race:
      verdict["measured_race"]=marked_windows[-1]
      verdict["measured_windows"]=[]
@@ -422,10 +438,12 @@ def replay(args):
       verdict["reasons"].append("screenshot differs from the verified race reference")
     elif args.race_hud_reference:
      verdict["visual"]=compare_time_trial_hud(args.race_hud_reference,screenshot)
+     if args.grand_prix_menu_reference:
+      verdict["visual"]["scope"]="grand-prix-race-hud"
      verdict["visual_race_confirmation_required"]=not verdict["visual"]["matched"]
      if verdict["visual_race_confirmation_required"]:
       verdict["passed"]=False
-      verdict["reasons"].append("the Time Trial HUD did not match the verified screenshot")
+      verdict["reasons"].append("the race HUD did not match the verified screenshot")
     if args.strict_race and verdict["visual_race_confirmation_required"]:
      verdict["passed"]=False
      verdict["reasons"].append("race scene has no matching verified screenshot")
@@ -456,6 +474,9 @@ def replay(args):
      (args.out/"recovered.json").write_text(json.dumps(page.evaluate("window.pcRunReport()"),indent=2),encoding="utf8")
     except Exception:pass
     (args.out/"errors.json").write_text(json.dumps(errors,indent=2),encoding="utf8")
+    envelope_path=args.out/"envelope-comparison.json"
+    if not envelope_path.exists():
+     envelope_path.write_text(json.dumps(compare_envelope(run,{},samples),indent=2),encoding="utf8")
     result_path=args.out/"quality-gate.json"
     if not result_path.exists():
      observed=max(((sample.get("stats") or {}).get("frames",0) for sample in samples),default=0)
@@ -509,6 +530,50 @@ def compare_reference(reference, actual, region=None):
   return {"matched":fraction<=0.02,"differentPixelFraction":round(fraction,6),
           "channelTolerance":16,"maxDifferentPixelFraction":0.02}
 
+def compare_loading_envelope(target,samples):
+ # The last phone loading segment must be compared to a single PC presentation gap.
+ tail=target.get("emergency",{}).get("loadTail") or []
+ best=None
+ for end in tail[1:]:
+  if len(end)<13 or end[12] is None or end[12]<2000:
+   continue
+  origin=next((row for row in reversed(tail) if len(row)>=13 and row[0]<=end[0]-end[12]),None)
+  if origin and (best is None or end[6]-origin[6]>best[1][6]-best[0][6]):
+   best=(origin,end)
+ if best is None:
+  return {"available":False,"matched":False}
+ start,end=best
+ goal={"pipelines":end[6]-start[6],"liveTextureMiB":end[5],"windowMs":end[0]-start[0]}
+ previous=None
+ gap_start=None
+ recent=deque()
+ closest=None
+ matched=False
+ for sample in samples:
+  gpu=sample.get("gpuActivity") or {}
+  frame=((gpu.get("queueGuard") or {}).get("presentation") or {}).get("presented")
+  if frame is None or frame<=1 or not all(key in gpu for key in ("pipelinesCreated","textureBytesEstimated","textureBytesDestroyed")):
+   continue
+  point={"ms":sample["ms"],"frame":frame,"pipelines":gpu["pipelinesCreated"],
+         "liveTextureMiB":(gpu["textureBytesEstimated"]-gpu["textureBytesDestroyed"])/1048576}
+  if previous is not None and frame==previous["frame"]:
+   gap_start=gap_start or previous
+   observation={"ms":point["ms"],"frame":frame,"gapMs":point["ms"]-gap_start["ms"],
+                "pipelines":point["pipelines"]-gap_start["pipelines"],"liveTextureMiB":round(point["liveTextureMiB"],2)}
+   if closest is None or observation["pipelines"]>closest["pipelines"]:
+    closest=observation
+   while recent and point["ms"]-recent[0]["ms"]>goal["windowMs"]+1000:
+    recent.popleft()
+   if recent and point["pipelines"]-recent[0]["pipelines"]>=goal["pipelines"] and point["liveTextureMiB"]>=goal["liveTextureMiB"]-.5:
+    matched=True
+  else:
+   gap_start=None
+   recent.clear()
+  recent.append(point)
+  previous=point
+ return {"available":True,"matched":matched,"phone":goal,"pcPeakCompileGap":closest,
+         "scope":"Presentation gaps and estimated resources only"}
+
 def compare_envelope(target,actual,samples):
  # Compare observed resource envelopes, not process RSS or a guessed iOS memory cap.
  end=max([0]+[v.get("ms",0) for v in target.get("emergency",{}).values() if isinstance(v,dict)])
@@ -523,7 +588,7 @@ def compare_envelope(target,actual,samples):
    peak=max([v.get(name,0) or 0 for v in observed]);g=goal[name]
    metrics[name]={"phone_last":g,"pc_peak":peak,"reached":peak>=g}
  crossing=next((s for s in samples if metrics and any(all(snap.get(k,0)>=v["phone_last"] for k,v in metrics.items()) for snap in snapshots(s))),None)
- return {"phone_last_checkpoint_ms":end,"phone_state":target.get("state"),"metrics":metrics,"all_counts_reached_in_one_sample":crossing is not None,"first_crossing":crossing,"phone_peaks":target.get("peaks"),"pc_peaks":actual.get("peaks"),"pc_first_fault":actual.get("firstFault"),"sample_count":len(samples),"scope":"Resource-count envelope only; not physical iOS memory or equivalent driver execution."}
+ return {"phone_last_checkpoint_ms":end,"phone_state":target.get("state"),"metrics":metrics,"all_counts_reached_in_one_sample":crossing is not None,"first_crossing":crossing,"phone_peaks":target.get("peaks"),"pc_peaks":actual.get("peaks"),"pc_first_fault":actual.get("firstFault"),"sample_count":len(samples),"loading":compare_loading_envelope(target,samples),"scope":"Resource-count envelope only; not physical iOS memory or equivalent driver execution."}
 def compare_burst(target,trace):
  e=target.get("emergency",{});a=e.get("gpuActivity",{});b=e.get("gpuBurst",{});dt=b.get("ms",0)-a.get("ms",0)
  fields=("texturesCreated","textureBytesEstimated","texturesDestroyed","viewsCreated")
@@ -640,17 +705,21 @@ if __name__=="__main__":
  p.add_argument("--drive-during-measurement",action="store_true",help="Hold accelerate throughout the marked window")
  p.add_argument("--race-windows",choices=(1,2,3,4),type=int,default=1,help="Number of consecutive 512-frame measurements")
  p.add_argument("--verify-stop",action="store_true",help="Exercise Stop cancel and confirm after capturing replay measurements")
+ p.add_argument("--race-warmup-frames",type=int,choices=range(0,601),default=0,metavar="0..600",help="Wait for this many additional emulated frames after the guided loading wait")
  p.add_argument("--target-fps",choices=(30,60),type=int,default=30,help="Minimum pacing target for the marked window")
  p.add_argument("--preset",choices=("safe","smooth","medium"),help="Compare a different PocketConsole preset")
- p.add_argument("--solo-menu-reference",type=pathlib.Path,help="Select Time Trials when the visually checked mode menu appears")
+ mode=p.add_mutually_exclusive_group()
+ mode.add_argument("--solo-menu-reference",type=pathlib.Path,help="Select Time Trials when the visually checked mode menu appears")
+ mode.add_argument("--grand-prix-menu-reference",type=pathlib.Path,help="Confirm Grand Prix at the visually checked mode menu")
  p.add_argument("--drive-seconds",type=int,choices=range(1,121),default=10,metavar="1..120",help="Length of the final guided acceleration hold")
  visual=p.add_mutually_exclusive_group()
  visual.add_argument("--race-reference",type=pathlib.Path,help="Checked race screenshot at the same deterministic checkpoint (requires Pillow)")
  visual.add_argument("--race-hud-reference",type=pathlib.Path,help="Confirm an MK8 Time Trial by its HUD when nearby race scenery varies")
  p.add_argument("--local-range",action="store_true",help="Read the archive through a private loopback range control")
  p.add_argument("--host-capabilities",action="store_true",help="Use host browser identity, GPU limits and core count")
+ p.add_argument("--require-load-envelope",action="store_true",help="Require the logged phone allocation and compile burst within a single PC presentation gap")
  p.add_argument("--startup-seconds",type=int,default=120)
  p.add_argument("--backend",choices=("system","software"),default="system")
- p.add_argument("--set-flag",action="append",choices=("serialcompile","nofastyield","racejit"),default=[])
+ p.add_argument("--set-flag",action="append",choices=("serialcompile","nofastyield","racejit","gpsteady"),default=[])
  p.add_argument("report",type=pathlib.Path);p.add_argument("--game",required=True,type=pathlib.Path);p.add_argument("--chrome",type=pathlib.Path);p.add_argument("--out",required=True,type=pathlib.Path);p.add_argument("--seconds",type=int,default=300);p.add_argument("--raceprofile",action="store_true");p.add_argument("--no-raceprofile",action="store_true");p.add_argument("--mobilelimits",action="store_true");p.add_argument("--native-swizzle",action="store_true");p.add_argument("--softswizzle",action="store_true");p.add_argument("--guided",action="store_true");p.add_argument("--lowcache",action="store_true");p.add_argument("--lowmem",action="store_true");p.add_argument("--lazyshader",action="store_true");p.add_argument("--race-wait",type=int,default=24);p.add_argument("--frame-replay",action="store_true");p.add_argument("--pacedgpu",action="store_true");p.add_argument("--no-pacedgpu",action="store_true");p.add_argument("--lean",action="store_true");p.add_argument("--shadertrace",action="store_true");p.add_argument("--attachmentfix",action="store_true");p.add_argument("--base-report",type=pathlib.Path);p.add_argument("--capture-ops",action="store_true");p.add_argument("--strict-race",action="store_true")
  replay(p.parse_args())
