@@ -1,6 +1,5 @@
 [MK8_P1_AI_V81]
 moduleMatches = rpx
 
-; Set kartInfo->isCPU = 1 (0x021bc3e8) while preserving isHuman (0x66)
-; for camera, HUD, and lap/finish tracking!
-0x021bc3e8 = li r10, 1
+; Set driverType = 1 (CPU/AI) in KartInfo init (0x021bc3dc: lwz r4, 0x14(r28))
+0x021bc3dc = li r4, 1
