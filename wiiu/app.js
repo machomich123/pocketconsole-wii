@@ -1117,14 +1117,15 @@ async function startEmulator(path, gameUrl, info = {}) {
   }
   let gfxEnv = await buildGfxPacksEnv();
   if(query.has("raceprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
-    const pack=await fetch(query.has("ultralow")?"./assets/pc-mk8-ultralow.txt?v=48":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=119":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const useUltra=query.has("ultralow")||(query.has("racejit")&&!query.has("noultralow"));
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=159":query.has("lowmem")?"./assets/pc-mk8-lowmem.txt?v=119":"./assets/pc-mk8-mobile.txt?v=17");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
-    window.pcRecord?.(query.has("ultralow")?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
+    window.pcRecord?.(useUltra?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
   }
   if(query.has("p1ai")&&/^000500001010ec00$/i.test(String(info.titleId||""))){
-    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=158"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=158")]);
+    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=159"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=159")]);
     if(r.ok&&p.ok){
       const rp="graphicPacks/PocketConsoleP1AI/rules.txt";
       await writeOpfsText("cemu/"+rp,await r.text());
