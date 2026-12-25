@@ -1124,7 +1124,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     window.pcRecord?.(query.has("ultralow")?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
   }
   if(query.has("p1ai")&&/^000500001010ec00$/i.test(String(info.titleId||""))){
-    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=153"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=153")]);
+    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=154"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=154")]);
     if(r.ok&&p.ok){
       const rp="graphicPacks/PocketConsoleP1AI/rules.txt";
       await writeOpfsText("cemu/"+rp,await r.text());
@@ -1181,7 +1181,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRequestRaceThreads=()=>module?._cemu_web_dump_threads?.();
   window.pcFrameProbe=preset==="safe" && typeof SharedArrayBuffer==="function" ? new SharedArrayBuffer(60) : null;
   window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:gpPacing,raceCheck:query.has("racecheck"),detailedCoreProfile,reusePipelines:preset==="safe",isolatedPace:preset==="safe",shaderModuleCache:8,serialCompile,fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:gpPacing,raceCheck:query.has("racecheck"),detailedCoreProfile,reusePipelines:preset==="safe",isolatedPace:preset==="safe",shaderModuleCache:16,serialCompile,fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
