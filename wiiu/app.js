@@ -676,9 +676,12 @@ const perf = { fps: 0, frames: 0, draws: 0, drawsPerSec: 0, mhz: 0, jit: null, s
 
 async function syncWakeLock() {
   if (!navigator.wakeLock) return;
-  if (running && settings.keepAwake && document.visibilityState === "visible") {
+  if (document.visibilityState === "visible") {
     if (!wakeLock) {
-      try { wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+      try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      } catch {}
     }
   } else if (wakeLock) {
     try { await wakeLock.release(); } catch {}
@@ -686,6 +689,8 @@ async function syncWakeLock() {
   }
 }
 document.addEventListener("visibilitychange", syncWakeLock);
+window.addEventListener("pointerdown", syncWakeLock, { passive: true });
+syncWakeLock();
 
 let pcSmoothGate=null;
 const pcGpuErrors=new Set();
