@@ -1150,7 +1150,7 @@ function pcInstallSwizzle(device){
        if(timedOut)cost.fenceTimeouts=(cost.fenceTimeouts||0)+1;
        cost.maxWaitMs=Math.max(cost.maxWaitMs||0,Math.round(performance.now()-start));
       }finally{clearTimeout(timer);}
-    const breather=loading?48:compiledBurst>=4?48:Math.max(8,50-(performance.now()-windowAt));
+    const breather=loading?80:compiledBurst>=4?(Module.pcGpFast?16:48):Math.max(8,50-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
     cost.pauses++;cost.paceMs+=windowAt-start;
@@ -1625,7 +1625,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
 // Pool short-lived small rg11b10ufloat cubemap-growth textures (<=32x32, z<=5, usage=23)
 // across GPU submits so iOS Metal does not allocate/destroy 2,400+ render-target textures during slow fences,
 // then auto-drain idle pooled Metal render targets back down to idleKeep once the burst finishes.
-function pcInstallTexPool(device, report = null, { maxPerKey = 128, maxTotal = 512, maxBytes = 6 * 1024 * 1024, idleKeep = 4, idleMs = 200 } = {}) {
+function pcInstallTexPool(device, report = null, { maxPerKey = 64, maxTotal = 256, maxBytes = 3 * 1024 * 1024, idleKeep = 2, idleMs = 150 } = {}) {
   const makeTexture = device.createTexture.bind(device);
   const q = device.queue;
   const origSubmit = q.submit.bind(q);
