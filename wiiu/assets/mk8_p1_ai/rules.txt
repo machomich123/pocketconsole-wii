@@ -1,0 +1,7 @@
+[Definition]
+titleIds = 000500001010EC00
+name = Player 1 AI (CalcAI)
+path = "Mario Kart 8/Cheats/Player 1 AI"
+description = Forces KartDirector::CalcAI to run for Player 1 (experimental, v4.2/v81 USA).
+version = 7
+default = 0
