@@ -1,9 +1,12 @@
 [MK8_P1_AI_V81]
 moduleMatches = 0x4DD74133, 0xB0B72984, 0xC9DFF862 ; Turbo_0005000e1010ec00_v81.rpx
 
-; In-race AI activation (0x0218f990..0x0218f9d4):
-;   lbz   r8, 0x66(r30)   ; isHuman
-;   cmpwi r8, 0
-;   bne   0x0218f9d8      ; skip setIsCPU(1) + activateAI for human
-; Nopping 0x0218f998 activates MK8's native CPU AI on Player 1 ONLY in-race!
-0x0218f998 = nop
+; 1) Force KartDirector::CalcAI to run for Player 1
+0x02191420 = nop
+
+; 2) In KartUnit::calcInput (0x021c0bec & 0x021c0c3c):
+;    lbz r11, 0x67(r31); cmpwi r11, 0; beq skip_ai
+;    Nopping both beq branches makes Player 1 read AIController (r31+0x0c)
+;    in-race without touching title/menu KartInfo init!
+0x021c0bf4 = nop
+0x021c0c44 = nop

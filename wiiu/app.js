@@ -1119,7 +1119,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     window.pcRecord?.(query.has("ultralow")?"Mobile race profile: 480x270, reduced shadows, compact pad":query.has("lowmem")?"Mobile race profile: 640x360, quarter-size shadows, half-size pad":"Mobile race profile: 960x540 and half-size shadow map");
   }
   if((query.has("p1ai")||(query.has("racejit")&&!query.has("nop1ai")))&&/^000500001010ec00$/i.test(String(info.titleId||""))){
-    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=135"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=135")]);
+    const [r,p]=await Promise.all([fetch("./assets/mk8_p1_ai/rules.txt?v=136"),fetch("./assets/mk8_p1_ai/patch_p1ai.asm?v=136")]);
     if(r.ok&&p.ok){
       const rp="graphicPacks/PocketConsoleP1AI/rules.txt";
       await writeOpfsText("cemu/"+rp,await r.text());
@@ -1169,7 +1169,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   const raceJit = smooth && !noJit && query.has("mem1792") && query.has("racejit");
   const gpPacing = raceJit && query.has("gpsteady");
   const gpFast = raceJit && query.has("gpfast");
-  const jitCaps = gpFast ? [60,6144,64] : raceJit ? [90,12288,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
+  const jitCaps = gpFast ? [60,6144,64] : raceJit ? [60,8192,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
   pcSmoothGate=smooth && !noJit && typeof SharedArrayBuffer==="function"
     ? new Int32Array(new SharedArrayBuffer(4)) : null;
   window.pcRequestRaceThreads=()=>module?._cemu_web_dump_threads?.();
