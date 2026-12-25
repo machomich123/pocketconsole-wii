@@ -118,6 +118,17 @@ index 257973a..85cca7e 100644
  	std::thread t(PPCTimer_initThread);
  	t.detach();
  	_rdtscLastMeasure = __rdtsc();
+@@ -160,8 +166,9 @@ uint64 PPCTimer_getFromRDTSC()
+ 	uint8 timerShiftFactor = ActiveSettings::GetTimerShiftFactor();
+ 	elapsedTick >>= timerShiftFactor;
+ 
+ 	_tickSummary += elapsedTick;
++	const uint64 ticks = _tickSummary;
+ 
+ 	sTimerSpinlock.unlock();
+-	return _tickSummary;
++	return ticks;
+ }
 diff --git a/src/Cafe/HW/Espresso/Recompiler/BackendWasm/BackendWasm.cpp b/src/Cafe/HW/Espresso/Recompiler/BackendWasm/BackendWasm.cpp
 new file mode 100644
 index 0000000..690aeb9
@@ -8340,10 +8351,10 @@ index 2bd0810..0883370 100644
 +#include "Cafe/HW/Latte/Core/WebZone.h"
 +extern "C" volatile uint32_t g_webZone = 0;
 +extern "C" EMSCRIPTEN_KEEPALIVE uint32_t cemu_web_zone_addr() { return (uint32_t)(uintptr_t)&g_webZone; }
-+#define WEB_CP_TIMER_BEGIN double _webT0 = emscripten_get_now(); uint32_t _wzPrev = g_webZone; g_webZone = 1;
++#define WEB_CP_TIMER_BEGIN(z) double _webT0 = emscripten_get_now(); uint32_t _wzPrev = g_webZone; g_webZone = (z);
 +#define WEB_CP_TIMER_END(acc) acc += emscripten_get_now() - _webT0; g_webZone = _wzPrev;
 +#else
-+#define WEB_CP_TIMER_BEGIN
++#define WEB_CP_TIMER_BEGIN(z)
 +#define WEB_CP_TIMER_END(acc)
 +#endif
 +
@@ -8360,7 +8371,7 @@ index 2bd0810..0883370 100644
  			return cmdWord;
  
  		g_renderer->NotifyLatteCommandProcessorIdle(); // let the renderer know in case it wants to flush any commands
-+		WEB_CP_TIMER_BEGIN
++		WEB_CP_TIMER_BEGIN(1) // Command ring empty
  		performanceMonitor.gpuTime_idleTime.beginMeasuring();
  		// no command data available, spin in a busy loop for a bit then check again
  		for (sint32 busy = 0; busy < 80; busy++)
@@ -8407,7 +8418,7 @@ index 2bd0810..0883370 100644
  	{
  		// wait for memory address
  		performanceMonitor.gpuTime_fenceTime.beginMeasuring();
-+		WEB_CP_TIMER_BEGIN
++		WEB_CP_TIMER_BEGIN(2) // WAIT_REG_MEM
 +#ifdef __EMSCRIPTEN__
 +		uint32 wrmIter = 0;
 +#endif
@@ -8438,7 +8449,7 @@ index 2bd0810..0883370 100644
  	{
  		// wait
  		LatteCP_signalEnterWait();
-+		WEB_CP_TIMER_BEGIN
++		WEB_CP_TIMER_BEGIN(3) // Memory semaphore
  		size_t loopCount = 0;
  		while (true)
  		{
@@ -8454,7 +8465,7 @@ index 2bd0810..0883370 100644
  	MPTR reserved1 = LatteReadCMD(); // reserved
  	// wait for flip
  	uint32 currentFlipCount = LatteGPUState.flipCounter;
-+	WEB_CP_TIMER_BEGIN
++	WEB_CP_TIMER_BEGIN(4) // HLE flip wait
  	while (true)
  	{
  		_mm_pause();
@@ -10424,6 +10435,51 @@ index 08b93b1..84c8221 100644
  		PPCCore_switchToScheduler();
  	}
  
+@@ -643,15 +643,43 @@ namespace coreinit
+ 		threadQueue->wakeupEntireWaitQueue(false);
+ 	}
+ 
++#ifdef __EMSCRIPTEN__
++	static std::atomic<uint64> s_webCoreOneSleepTicks{0};
++	static std::atomic<uint64> s_webCoreOneSleepDeadline{0};
++
++	void WebDumpSleepTrace()
++	{
++		const uint64 deadline = s_webCoreOneSleepDeadline.load(std::memory_order_acquire);
++		const uint64 ticks = deadline ? s_webCoreOneSleepTicks.load(std::memory_order_relaxed) : 0;
++		const sint64 remaining = deadline ? static_cast<sint64>(deadline - OSGetTime()) : 0;
++		fprintf(stderr, "  sleep deadline: active=%d ticks=%llu remainingTicks=%lld\n",
++		        deadline != 0, (unsigned long long)ticks, (long long)remaining);
++	}
++#endif
++
+ 	void OSSleepTicks(uint64 ticks)
+ 	{
+ 		cemu_assert_debug(__OSHasSchedulerLock() == false);
+ 		StackAllocator<OSThreadQueue> _threadQueue;
+ 		OSInitThreadQueue(_threadQueue.GetPointer());
+ 		__OSLockScheduler();
+-		OSHostAlarm* hostAlarm = OSHostAlarmCreate(OSGetTime() + ticks, 0, _OSSleepTicks_alarmHandler, _threadQueue.GetPointer());
++		const uint64 deadline = OSGetTime() + ticks;
++#ifdef __EMSCRIPTEN__
++		static const bool traceTiming = getenv("CEMU_WEB_TRACE_ALARM") != nullptr;
++		const bool traceSleep = traceTiming && OSGetCurrentThread() == OSGetDefaultThread(1);
++		if (traceSleep)
++		{
++			s_webCoreOneSleepTicks.store(ticks, std::memory_order_relaxed);
++			s_webCoreOneSleepDeadline.store(deadline, std::memory_order_release);
++		}
++#endif
++		OSHostAlarm* hostAlarm = OSHostAlarmCreate(deadline, 0, _OSSleepTicks_alarmHandler, _threadQueue.GetPointer());
+ 		_threadQueue.GetPointer()->queueAndWait(OSGetCurrentThread());
+ 		OSHostAlarmDestroy(hostAlarm);
++#ifdef __EMSCRIPTEN__
++		if (traceSleep)
++			s_webCoreOneSleepDeadline.store(0, std::memory_order_release);
++#endif
+ 		__OSUnlockScheduler();
+ 	}
+ 
 @@ -737,6 +799,11 @@ namespace coreinit
  				continue;
  			g_coreRunQueue.GetPtr()[i].addThread(thread, thread->linkRun + i);
@@ -10686,7 +10742,7 @@ index 08b93b1..84c8221 100644
  		}
  		for (sint32 i = 0; i < Espresso::CORE_COUNT; i++)
  			__currentCoreThread[i] = nullptr;
-@@ -1638,3 +1827,94 @@ namespace coreinit
+@@ -1638,3 +1827,112 @@ namespace coreinit
  		__OSInitTerminatorThreads();
  	}
  }
@@ -10716,7 +10772,22 @@ index 08b93b1..84c8221 100644
 +		fprintf(stderr, "  thread %08x %-24s state=%d suspend=%d pc=%08x (%s) lr=%08x\n",
 +			memory_getVirtualOffsetFromPointer(t), name, (int)(uint8)t->state.value(), (int)t->suspendCounter,
 +			t->context.srr0, WebHLENameAt(t->context.srr0), _swapEndianU32(t->context.lr));
-+		if (getenv("CEMU_DUMP_BT") || (name && strncmp(name, "MV#", 3) == 0) || (name && strstr(name, "Movie")))
++		const bool traceWait = getenv("CEMU_WEB_TRACE_ALARM") && t == coreinit::OSGetDefaultThread(1);
++		const auto printWaitSite = [](uint32 lr)
++		{
++			constexpr uint32 bytes = 128;
++			if (lr >= bytes / 2 && lr <= UINT32_MAX - bytes && (lr & 3) == 0 && memory_isAddressRangeAccessible(lr - bytes / 2, bytes))
++			{
++				const uint32 start = lr - bytes / 2;
++				std::string site = fmt::format("    wait-site: {:08x}", start);
++				for (uint32 offset = 0; offset < bytes; offset += 4)
++					site += fmt::format(" {:08x}", memory_readU32(start + offset));
++				fprintf(stderr, "%s\n", site.c_str());
++			}
++		};
++		if (traceWait)
++			printWaitSite(_swapEndianU32(t->context.lr));
++		if (getenv("CEMU_DUMP_BT") || traceWait || (name && strncmp(name, "MV#", 3) == 0) || (name && strstr(name, "Movie")))
 +		{
 +			// walk the PPC stack back chain
 +			uint32 sp = _swapEndianU32(t->context.gpr[1]);
@@ -10726,7 +10797,10 @@ index 08b93b1..84c8221 100644
 +				uint32 next = memory_readU32(sp);
 +				if (next <= sp || !memory_isAddressRangeAccessible(next, 8))
 +					break;
-+				bt += fmt::format(" {:08x}", memory_readU32(next + 4));
++				const uint32 caller = memory_readU32(next + 4);
++				bt += fmt::format(" {:08x}", caller);
++				if (traceWait && d >= 5 && d <= 7)
++					printWaitSite(caller);
 +				sp = next;
 +			}
 +			fprintf(stderr, "%s\n", bt.c_str());
@@ -11498,3 +11572,46 @@ index 6bb96a8..2bbbff6 100644
  #elif BOOST_OS_BSD
  	timespec pc;
  	clock_getres(CLOCK_MONOTONIC, &pc);
+diff --git a/src/Cafe/OS/libs/coreinit/coreinit_Alarm.cpp b/src/Cafe/OS/libs/coreinit/coreinit_Alarm.cpp
+index 568db97..46c28d4 100644
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Alarm.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Alarm.cpp
+@@ -448,8 +448,20 @@ namespace coreinit
+         __OSUnlockScheduler();
+ 	}
+ 
++#ifdef __EMSCRIPTEN__
++	static std::atomic<uint64> s_webAlarmTrace{0};
++	uint64 WebGetAlarmTrace()
++	{
++		return s_webAlarmTrace.load(std::memory_order_acquire);
++	}
++#endif
++
+ 	void _OSAlarmThread(PPCInterpreter_t* hCPU)
+ 	{
++#ifdef __EMSCRIPTEN__
++		const bool traceAlarms = getenv("CEMU_WEB_TRACE_ALARM") != nullptr;
++		uint32 alarmSequence = 0;
++#endif
+ 		while( true )
+ 		{
+ 			OSWaitEvent(g_alarmEvent.GetPtr());
+@@ -499,7 +511,16 @@ namespace coreinit
+ 				double periodInMS = (double)_swapEndianU64(alarm->period) * 1000.0 / (double)EspressoTime::GetTimerClock();
+ 				cemuLog_log(LogType::Force, "[Alarm] Callback 0x{:08x} for alarm 0x{:08x}. Current tick: {}. Period: {}ms", _swapEndianU32(alarm->handler), MEMPTR(alarm).GetMPTR(), currentTick, periodInMS);
+ #endif
+-				PPCCoreCallback(_swapEndianU32(alarm->handler), alarm, &(g_alarmThread.GetPtr()->context));
++				const uint32 handler = _swapEndianU32(alarm->handler);
++#ifdef __EMSCRIPTEN__
++				if (traceAlarms)
++					s_webAlarmTrace.store((uint64(++alarmSequence) << 32) | handler, std::memory_order_release);
++#endif
++				PPCCoreCallback(handler, alarm, &(g_alarmThread.GetPtr()->context));
++#ifdef __EMSCRIPTEN__
++				if (traceAlarms)
++					s_webAlarmTrace.store(uint64(alarmSequence) << 32, std::memory_order_release);
++#endif
+ 			}
+ 		}
+ 	}

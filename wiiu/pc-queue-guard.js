@@ -3,6 +3,8 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
   // Opt-in, once per session. Keep transfers, clears and synchronization intact.
   const probe = typeof Module !== "undefined" && Module.pcDrawProbe
     ? {phase:"armed", skipped:0, indexed:0} : null;
+  const frameProbe = typeof Module !== "undefined" && Module.pcFrameProbe?.byteLength >= 60
+    ? new Int32Array(Module.pcFrameProbe) : null;
   const frames = () => typeof pcPresenter === "undefined" ? 0 : pcPresenter?.stats.presented || 0;
   function record(phase, now) {
     probe.phase = phase;
@@ -112,14 +114,20 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     let release;
     const promise = new Promise(resolve => { release = resolve; });
     pending = {promise, release};
+    if (frameProbe) Atomics.store(frameProbe, 13, serial);
     const timer = setTimeout(() => {
       timeouts++;
       disable("timeout at " + serial);
     }, timeoutMs);
-    promise.then(() => { clearTimeout(timer); pending = null; });
+    promise.then(() => {
+      clearTimeout(timer);
+      pending = null;
+      if (frameProbe) Atomics.store(frameProbe, 13, 0);
+    });
     try {
       queue.onSubmittedWorkDone().then(() => {
         completed = serial;
+        if (frameProbe) Atomics.store(frameProbe, 14, serial);
         // Resume pacing only after real completion of the overdue fence.
         if (!lost) disabled = false;
         release();

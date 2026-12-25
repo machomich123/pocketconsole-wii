@@ -150,6 +150,31 @@ static std::mutex pcServiceMutex;
 bool PcActivate(){
     std::lock_guard lock(pcServiceMutex);
     if (!s_ppcRecompilerState.initialized || s_ppcRecompilerState.workerThreadStopSignal) return false;
+    if (!pcActive.load(std::memory_order_relaxed) && getenv("CEMU_JIT_RACE_FOCUS"))
+    {
+        // Match the profiled MK8 recorder routine before using its guest entry address.
+        constexpr uint32 entry = 0x0266bed0;
+        constexpr uint32 signature = 0x0266bf1c;
+        uint32 hash = 2166136261u;
+        if (memory_isAddressRangeAccessible(entry, signature + 16 - entry))
+        {
+            for (uint32 addr = signature; addr < signature + 16; addr += 4)
+                hash = (hash ^ memory_readU32(addr)) * 16777619u;
+        }
+        const bool matched = hash == 0xa73d901eu;
+        if (matched)
+        {
+            auto& jumpTable = ppcRecompilerInstanceData->ppcRecompilerDirectJumpTable;
+            s_ppcRecompilerState.recompilerSpinlock.lock();
+            if (jumpTable.lookup(entry / 4) == PPCRecompiler_leaveRecompilerCode_unvisited)
+            {
+                jumpTable[entry / 4] = PPCRecompiler_leaveRecompilerCode_visited;
+                s_ppcRecompilerState.targetQueue.emplace(entry);
+            }
+            s_ppcRecompilerState.recompilerSpinlock.unlock();
+        }
+        printf("[Cemu] jit focus: %u\\n", matched ? 1u : 0u);
+    }
     pcActive.store(true, std::memory_order_release);
     return true;
 }""")

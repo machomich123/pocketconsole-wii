@@ -15,7 +15,7 @@ jobs:
       - name: Setup Emscripten SDK
         uses: mymindstorm/setup-emsdk@v14
         with:
-          version: latest
+          version: '7.0.5'
 
       - name: Prepare workspace layout (Cemu + web + deps)
         run: |

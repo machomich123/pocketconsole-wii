@@ -117,6 +117,8 @@ const window=solo.intervals().raceCheck;
 assert.equal(window.firstFrame,10);
 assert.equal(window.frames,512);
 assert.equal(window.longGaps,8);
+assert.equal(window.p95Ms,17);
+assert.equal(window.p99Ms,170);
 assert.equal(window.phaseCounts[25],8);
 assert.equal(window.done,true);
 console.log("PASS race marker isolates exactly 512 intervals and preserves the 64-frame phase");

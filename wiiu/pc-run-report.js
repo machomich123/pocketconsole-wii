@@ -1,12 +1,25 @@
 // Local, bounded run recorder. Never records file bytes or general keyboard input.
 const KEY="pc.wiiu.run.v1", PREV="pc.wiiu.previous.v1", EMERGENCY="pc.wiiu.emergency.v1", HISTORY="pc.wiiu.history.v1";
-const FLAGS=["profile","prof","racecheck","nofastyield","norg11","mem1792","microcache","ultralow","mipdrop","texpool","colorprobe","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","retireafterfence"];
+const STOP_PROMPT="pc.wiiu.stop-prompt.v1";
+const FLAGS=["profile","racejit","prof","racecheck","nofastyield","norg11","mem1792","microcache","ultralow","mipdrop","texpool","colorprobe","surface41","transfer","compact","pool","stagedmem","gentlemem","nojit","gpucompat","raceprofile","gputrace","aligntest","nofonts","nonet","mobilelimits","softswizzle","lowcache","lowmem","lazyshader","pacedgpu","leanshaders","shadertrace","attachmentfix","serialcompile","bindingfix","burstguard","viewless","tinycache","freezeinspect","nodrawsync","captureops","queueguard","retireafterfence"];
 const MAX=250;
 let prior=null,older=null;try{prior=JSON.parse(localStorage.getItem(KEY)||"null");older=JSON.parse(localStorage.getItem(PREV)||"null")}catch{}
 try{const e=JSON.parse(localStorage.getItem(EMERGENCY)||"null");if(prior&&e?.started===prior.started){prior.emergency=e;prior.peaks={...prior.peaks,...e.peaks};}}catch{}
 try{
  const history=JSON.parse(localStorage.getItem(HISTORY)||"null");
  if(prior&&history?.started===prior.started)prior.history=history;
+}catch{}
+try{
+ const marker=JSON.parse(localStorage.getItem(STOP_PROMPT)||"null");
+ if(prior?.state==="running"&&marker?.started===prior.started){
+  const events=prior.events??=[];
+  const lastPrompt=events.findLast(e=>e.type==="stopPrompt");
+  if(!lastPrompt||lastPrompt.ms<marker.event.ms||
+     (lastPrompt.ms===marker.event.ms&&lastPrompt.data!==marker.event.data)){
+   events.push(marker.event);
+   if(events.length>500)events.shift();
+  }
+ }
 }catch{}
 if(prior?.state==="running")prior={...prior,state:"interrupted"};
 let run=null,base=0,lastSave=0,lastSample=0,dirty=false,lastEmergency=-Infinity;
@@ -43,7 +56,7 @@ if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTr
 // Independent UI-side snapshot of renderer state. A stalled worker cannot hide the shared marker.
 const freezeOps=['idle','texture','view','bindGroup','pipelineSync','pipelineAsync','submit','copy','pass','finish','map','upload','shader','buffer','drawBatch'];
 let freezeCore={},freezeLastFrame=null,freezeProgressAt=0,freezePrevious=false,freezeLastSave=0,freezeWorkerAt=0;
-function resetFreeze(){freezeCore={};freezeLastFrame=null;freezeProgressAt=performance.now();freezePrevious=false;freezeLastSave=0;freezeWorkerAt=0;window.pcFreezeShared=null;window.pcFrameProbe=null;window.pcZoneAddress=0;}
+function resetFreeze(){freezeCore={};freezeLastFrame=null;freezeProgressAt=performance.now();freezePrevious=false;freezeLastSave=0;freezeWorkerAt=0;raceCheckDump=null;window.pcFreezeShared=null;window.pcFrameProbe=null;window.pcZoneAddress=0;}
 window.pcFreezeCore=line=>{const key=line.match(/^\[(?:WebGPU|Cemu)\] (readback forced|gpu thread waits|fiber sched lock waits|fiber sched lock held|fiber switches\/s|guest thread busy|ms\/s:|cp ops)/)?.[1];if(key)freezeCore[key]={ms:Math.round(performance.now()-base),line:safe(line)};};
 function freezeSample(){
  const pulse=performance.now();
@@ -109,21 +122,27 @@ function sampleFrameGap(){
   probeSamples=[];
   const tail=run.emergency?.frameGapProbe?.data?.windows?.slice(-79)||[];
   tail.push({afterFrame:frame,samples:probeSamples});
-  nextProbe={columns:"msSinceRun msSincePresent nativeZone syncPipelineAgeMs asyncPipelineAgeMs asyncPending largeAllocationAgeMs largeBytes totalSubmits gpuErrorAgeMs",windows:tail};
+  nextProbe={columns:"msSinceRun msSincePresent nativeZone syncPipelineAgeMs asyncPipelineAgeMs asyncPending largeAllocationAgeMs largeBytes totalSubmits gpuErrorAgeMs queueFenceTarget queueCompleted",windows:tail};
  }
  const mark=i=>probeView.length>i?Atomics.load(probeView,i)>>>0:0;
  const elapsed=t=>t?((Date.now()>>>0)-t)>>>0:null;
  const active=(begin,end)=>mark(begin)&&mark(begin)!==mark(end)&&
   (!mark(end)||((mark(begin)-mark(end))|0)>0)?elapsed(mark(begin)):null;
  const pending=mark(9);
- if(mark(12)&&!raceCheckDump&&gap>=120&&gap<=250&&zone===1&&!pending&&
+ const raceId=mark(12);
+ if(raceId&&raceCheckDump?.id!==raceId&&gap>=100&&gap<=250&&zone>=1&&zone<=4&&!pending&&
     active(2,3)===null&&active(6,7)===null&&typeof window.pcRequestRaceThreads==="function"){
-  raceCheckDump={requestAt:performance.now(),frame,gap,lines:[]};
+  const requestAt=performance.now();
+  raceCheckDump={id:raceId,requestAt,frame,gap,lines:[]};
+  const probes=run.emergency?.raceCheckThreadProbes?.data?.slice(-3)||[];
+  probes.push({ms:Math.round(requestAt-base),data:raceCheckDump});
+  run.emergency={...run.emergency,raceCheckThreadProbes:{data:probes}};
   checkpoint("raceCheckThreads",raceCheckDump);
   try{window.pcRequestRaceThreads();}catch{}
  }
  probeSamples.push([Math.round(performance.now()-base),gap,zone,active(2,3),
-  pending?elapsed(mark(4)):null,pending,active(6,7),mark(8),mark(10),elapsed(mark(11))]);
+  pending?elapsed(mark(4)):null,pending,active(6,7),mark(8),mark(10),elapsed(mark(11)),
+  probeView.length>=15?mark(13):null,probeView.length>=15?mark(14):null]);
  // Keep the samples in memory. The existing recorder persists them on its next tick.
  run.emergency??={started:run.started,peaks:run.peaks};
  run.emergency.frameGapProbe={ms:Math.round(performance.now()-base),data:nextProbe};
@@ -131,7 +150,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"117",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"118",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -154,7 +173,9 @@ window.pcRunTiming=line=>{
  if(!run)return;
  const d=run.timing??={};
  let m;
- if((m=line.match(/jit gate: (\d+) (\d+) (\d+) (\d+)/))){
+ if((m=line.match(/jit focus: ([01])$/))){
+   run.jit={...run.jit,focusMatched:m[1]==="1"};
+ }else if((m=line.match(/jit gate: (\d+) (\d+) (\d+) (\d+)/))){
    const [,phase,pipelines,threshold,stable]=m.map(Number);
    const gate=run.gate??={};
    Object.assign(gate,{phase:["off","waiting","active"][phase],pipelines,threshold,stable});
@@ -299,8 +320,11 @@ window.pcShortReport=()=>{
 window.pcRunFail=reason=>{if(run){persistHistory(true);run.state="failed";if(!run.firstFault||(run.firstFault.data==="Error: [object ErrorEvent]"&&String(reason).includes("RuntimeError")))run.firstFault={ms:Math.round(performance.now()-base),type:"error",data:safe(reason),context:run.events.slice(-12)};event("error",safe(reason),true)}};
 window.pcRunStopPrompt=phase=>{
  if(!run)return;
- persistHistory(true);
- event("stopPrompt",phase,true);
+ const marker={ms:Math.round(performance.now()-base),type:"stopPrompt",data:phase};
+ run.events.push(marker);
+ if(run.events.length>500)run.events.shift();
+ dirty=true;
+ try{localStorage.setItem(STOP_PROMPT,JSON.stringify({started:run.started,event:marker}));}catch{}
 };
 window.pcRunStop=()=>{if(run){persistHistory(true);run.state="stopped";event("stop","User stopped",true)}};
 window.addEventListener("pagehide",()=>{event("pagehide",document.visibilityState,true)});

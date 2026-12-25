@@ -14,8 +14,8 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   const raceTarget=512;
   function raceSummary(){
     if(!raceCheck)return null;
-    const {id,firstFrame,frames,totalMs,maxMs,longGaps,phases}=raceCheck;
-    return {id,firstFrame,frames,target:raceTarget,totalMs,maxMs,longGaps,
+    const {id,firstFrame,frames,totalMs,maxMs,longGaps,phases,p95Ms,p99Ms}=raceCheck;
+    return {id,firstFrame,frames,target:raceTarget,totalMs,maxMs,longGaps,p95Ms,p99Ms,
       done:frames>=raceTarget,phaseCounts:Array.from(phases)};
   }
   function phaseSummary(){
@@ -96,16 +96,21 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
       const raceId=shared?.length>=13?Atomics.load(shared,12):0;
       if(raceId>0&&raceId!==raceCheck?.id){
         raceCheck={id:raceId,firstFrame:stats.presented,frames:0,totalMs:0,maxMs:0,
-          longGaps:0,phases:new Uint16Array(64)};
+          longGaps:0,phases:new Uint16Array(64),gaps:new Uint32Array(raceTarget)};
       }
       const measuring=raceCheck&&raceCheck.frames<raceTarget&&stats.presented>raceCheck.firstFrame;
       if(previous){
         const gap=Math.round(now-previous);
         if(measuring){
-          raceCheck.frames++;
+          raceCheck.gaps[raceCheck.frames++]=gap;
           raceCheck.totalMs+=gap;
           raceCheck.maxMs=Math.max(raceCheck.maxMs,gap);
           if(gap>=100)raceCheck.longGaps++;
+          if(raceCheck.frames===raceTarget){
+            raceCheck.gaps.sort();
+            raceCheck.p95Ms=raceCheck.gaps[Math.ceil(raceTarget*.95)-1];
+            raceCheck.p99Ms=raceCheck.gaps[Math.ceil(raceTarget*.99)-1];
+          }
         }
         bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
         count++;

@@ -11,7 +11,7 @@ ctx.pcRunGpu("gpuActivity",{buffersCreated:10,submits:100});ctx.pcRunInput("A",t
 for(let i=0;i<600;i++)ctx.pcRunEvent("stage","Core: [WebGPU] ms/s: profiler spam "+i);
 ctx.pcRunEvent("stage","GPU: [WebGPU] device lost: unknown",true);
 await el("#pcCopyRun").onclick();const j=JSON.parse(copied);
-assert.equal(j.current.build,"117");assert.equal(j.current.actualConfig.jit,false);
+assert.equal(j.current.build,"118");assert.equal(j.current.actualConfig.jit,false);
 assert.equal(j.current.peaks.wasmHeapMB,155.3);assert.equal(j.current.peaks.textureMB,68.5);
 assert.equal(j.current.inputs.length,2);assert.equal(j.current.gpuActivity.submits,100);
 assert.ok(j.current.firstFault.data.includes("device lost"));assert.ok(j.current.startup.some(e=>e.data==="Shared memory allocated"));
@@ -19,7 +19,7 @@ assert.ok(!j.current.events.some(e=>String(e.data).includes("profiler spam")));
 assert.ok(el("#pcReportStatus").textContent.includes("Report copied"));assert.ok(copied.length<5000);
 console.log("PASS clipboard full report, peak memory, GPU activity, original config, first fault, startup retention, filtered repetitive profiling");
 
-const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"117");
+const compact=ctx.pcShortReport();assert.ok(compact.startsWith("PCLOG 1 "));assert.ok(compact.length<4000);assert.equal(JSON.parse(compact.slice(8)).v,"118");
 
 ctx.location.search="?freezeinspect";ctx.pcRunStart();ctx.pcFreezeShared=new SharedArrayBuffer(64);const a=new Int32Array(ctx.pcFreezeShared);a[11]=1;a[4]=Date.now()|0;a[5]=42;a[6]=(Date.now()-9000)|0;
 ctx.pcRunStats({frames:100,fps:60,draws:2000});time+=10000;ctx.pcRunStats({frames:100,fps:0,draws:2000});ctx.pcFreezeCore('[WebGPU] readback forced 1 wait 9000 ms/s');ctx.pcRunGpu('freezeWorker',{pending:[{id:42,kind:'mapAsync'}]});timers[0]();let packet=JSON.parse(ctx.pcShortReport().slice(8));assert.equal(packet.freeze.data.flagged,true);assert.equal(packet.freeze.data.worker.waitId,42);assert.equal(packet.worker.data.pending[0].kind,'mapAsync');assert.equal(el('#pcFreezeStatus').hidden,false);
@@ -46,6 +46,7 @@ ctx.pcRunTiming("[Cemu] frames/s: 40  total frames: 5000  draws: 6000  guest MHz
 ctx.pcRunTiming("[Cemu] guest thread busy ms/s: a=800 b=40");
 ctx.pcRunTiming("[WebGPU] ms/s: beginSeq 4 draw 180 (pipelines 40, 5 new, 1 waited) shaders 20 (3 new) yield 35 uploads 1.4 MB draws 15");
 ctx.pcRunConfig({jit:true});
+ctx.pcRunTiming("[Cemu] jit focus: 1");
 ctx.pcRunTiming("[Cemu] jit budget: 100 5242880 8 2 3 15500 pages: 234");
 ctx.pcRunTiming("[Cemu] jit funcs: 432 in 93 modules (5100 KB, 0 failed)  enters/s: 50  calls/s: 90");
 ctx.pcRunGpu("gpuActivity",{intervals:{p95:25,p99:32,count:250,stalls:1,maxStallMs:260},lastFenceMs:4});
@@ -53,6 +54,7 @@ for(let i=0;i<4;i++){time+=1000;ctx.pcRunStats({frames:5000+40*i,fps:40});}
 const diag=JSON.parse(ctx.pcShortReport().slice(8));
 assert.equal(diag.jit.jumpKiB,1192);
 assert.equal(diag.jit.cap,"bytes");
+assert.equal(diag.jit.focusMatched,true);
 assert.equal(diag.jit.limits.hot,8);
 assert.equal(diag.jit.compileMs,16);
 assert.equal(diag.jit.modules,93);
@@ -121,7 +123,7 @@ const tx=JSON.parse(ctx.pcShortReport().slice(8)).transferTail;
 assert.equal(tx.length,12);
 assert.deepEqual(tx.at(-1).slice(1),["stripe.returned",33554432,1]);
 assert.deepEqual(JSON.parse(store.get("pc.wiiu.emergency.v1")).transferTail.data,tx);
-console.log("PASS V117 transfer checkpoints bounded and persistent");
+console.log("PASS V118 transfer checkpoints bounded and persistent");
 
 ctx.pcRunStart();
 ctx.pcFrameProbe=new SharedArrayBuffer(8);
@@ -136,7 +138,7 @@ timers[2]();
 ctx.pcRunStop();
 const probeSaved=JSON.parse(store.get("pc.wiiu.emergency.v1")).frameGapProbe.data.windows;
 assert.deepEqual(probeSaved.map(x=>x.afterFrame),[64,128]);
-console.log("PASS V117 bounded sampled frame gaps survive the save");
+console.log("PASS V118 bounded sampled frame gaps survive the save");
 
 ctx.pcRunStart();
 ctx.pcFrameProbe=new SharedArrayBuffer(48);
@@ -157,14 +159,41 @@ ctx.pcRunGpu("runtimeFault",{kind:"GPUDeviceLost",message:"synthetic loss"});
 const faults=JSON.parse(store.get("pc.wiiu.emergency.v1")).runtimeFaults.data;
 assert.equal(faults.length,1);
 assert.equal(faults[0].kind,"GPUDeviceLost");
-console.log("PASS V117 active native operation markers and immediate durable fault detail");
+console.log("PASS V118 active native operation markers and immediate durable fault detail");
 
 ctx.pcRunStart();
+ctx.pcFrameProbe=new SharedArrayBuffer(52);
+const marked=new Int32Array(ctx.pcFrameProbe);
+const zone=new Int32Array(new SharedArrayBuffer(8));
+ctx.cemu={HEAPU8:new Uint8Array(zone.buffer)};
+ctx.pcZoneAddress=4;
+zone[1]=1;
+let threadRequests=0;
+ctx.pcRequestRaceThreads=()=>{threadRequests++;ctx.pcRaceThreads("  core0 running: 00000000");};
+for(let id=1;id<=5;id++){
+ marked[12]=id;
+ marked[0]=id*512;
+ marked[1]=(Date.now()-105)|0;
+ timers[2]();timers[2]();
+}
+assert.equal(threadRequests,5);
+const sampledThreads=ctx.pcRunReport().current.emergency.raceCheckThreadProbes.data;
+assert.equal(Array.from(sampledThreads,x=>x.data.id).join(","),"2,3,4,5");
+assert.ok(sampledThreads.every(x=>x.data.lines.length===1));
+console.log("PASS one thread request per marked window with bounded retained snapshots");
+
+ctx.pcRunStart();
+const beforePrompt=new Map(store);
 ctx.pcRunStopPrompt("opened");
-assert.equal(JSON.parse(store.get("pc.wiiu.run.v1")).events.at(-1).type,"stopPrompt");
+for(const [key,value] of beforePrompt)assert.equal(store.get(key),value);
+assert.ok(store.get("pc.wiiu.stop-prompt.v1").length<160);
+const reloaded={...ctx,window:null};reloaded.window=reloaded;
+vm.runInNewContext(src,reloaded);
+assert.equal(reloaded.pcRunReport().previous.events.at(-1).data,"opened");
+assert.equal(reloaded.pcRunReport().previous.state,"interrupted");
 assert.equal(ctx.pcRunReport().current.state,"running");
 ctx.pcRunStopPrompt("cancelled");
 assert.equal(ctx.pcRunReport().current.state,"running");
 ctx.pcRunStop();
 assert.equal(JSON.parse(store.get("pc.wiiu.run.v1")).state,"stopped");
-console.log("PASS V117 Stop stores an immediate checkpoint before confirmation");
+console.log("PASS Stop saves a small checkpoint before confirmation and recovers it on reload");

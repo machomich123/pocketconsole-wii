@@ -5,9 +5,13 @@ import vm from 'node:vm';
 const read = name => readFileSync(new URL('../../' + name, import.meta.url), 'utf8');
 const source = read('pc-queue-guard.js');
 assert.ok(read('build/cemu_web-mobile.js').includes(source.trim()));
-const install = vm.runInNewContext(source + '\npcInstallQueueGuard', {setTimeout, clearTimeout, performance});
+const frameProbe = new Int32Array(new SharedArrayBuffer(60));
+const install = vm.runInNewContext(source + '\npcInstallQueueGuard', {
+  setTimeout, clearTimeout, performance, Module: {pcFrameProbe: frameProbe.buffer}
+});
 for (const limit of [2, 4, 8]) {
   for (const mode of ['ok', 'timeout', 'lost', 'reject', 'throw']) {
+    frameProbe.fill(0);
     const loss = Promise.withResolvers(), fence = Promise.withResolvers();
     const queue = {submit() {}, onSubmittedWorkDone: () => fence.promise};
     const guard = install({queue, lost: loss.promise}, () => {}, limit, 30);
@@ -21,12 +25,15 @@ for (const limit of [2, 4, 8]) {
     queue.submit([]);
     const wait = guard.drain();
     assert.ok(wait);
+    assert.equal(Atomics.load(frameProbe, 13), limit + 1);
     if (mode !== 'throw') assert.equal(wait, guard.drain());
     queue.submit([]);
     if (mode === 'lost') loss.resolve({reason: 'destroyed'});
     if (mode === 'reject') fence.reject(Error());
     if (mode === 'ok') fence.resolve();
     await wait;
+    assert.equal(Atomics.load(frameProbe, 13), 0);
+    assert.equal(Atomics.load(frameProbe, 14), mode === 'ok' ? limit + 1 : 0);
     assert.equal(guard.stats().disabled, mode !== 'ok');
     assert.equal(guard.stats().completed, mode === 'ok' ? limit + 1 : 0);
     assert.equal(guard.stats().timeouts, Number(mode === 'timeout'));
@@ -37,6 +44,7 @@ for (const limit of [2, 4, 8]) {
       await fence.promise;
       assert.equal(guard.stats().disabled, false);
       assert.equal(guard.stats().completed, limit + 1);
+      assert.equal(Atomics.load(frameProbe, 14), limit + 1);
     }
   }
 }

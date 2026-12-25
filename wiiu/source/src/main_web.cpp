@@ -25,6 +25,7 @@
 #include "Common/ExceptionHandler/ExceptionHandler.h"
 #include "Cemu/Logging/CemuLogging.h"
 #include <emscripten.h>
+#include <emscripten/threading.h>
 #include <malloc.h>
 #include <unistd.h>
 #if defined(CEMU_WEB_WASMFS)
@@ -42,6 +43,7 @@ std::wstring executablePath;
 void PPCTimer_init();
 void WebCreateNullRenderer();
 void WebDumpThreads();
+namespace coreinit { uint64 WebGetAlarmTrace(); void WebDumpSleepTrace(); }
 void PcReport();
 void PcPump();
 bool PcStopped();
@@ -101,8 +103,33 @@ static void WebDeterminePaths(const fs::path& root)
 }
 
 // keyboard input from the page (JS keyCode values)
-static std::atomic_bool s_dumpThreadsRequest{false};
-extern "C" EMSCRIPTEN_KEEPALIVE void cemu_web_dump_threads() { s_dumpThreadsRequest = true; }
+static std::atomic<uint32> s_dumpThreadsRequest{0};
+extern "C" EMSCRIPTEN_KEEPALIVE void cemu_web_dump_threads()
+{
+	s_dumpThreadsRequest.store(1, std::memory_order_release);
+	emscripten_futex_wake((volatile void*)&s_dumpThreadsRequest, 1);
+}
+
+static void WebWaitStatsUntil(std::chrono::steady_clock::time_point deadline)
+{
+	for (;;)
+	{
+		if (s_dumpThreadsRequest.exchange(0, std::memory_order_acquire))
+		{
+			if (getenv("CEMU_WEB_TRACE_ALARM"))
+			{
+				const uint64 alarm = coreinit::WebGetAlarmTrace();
+				fprintf(stderr, "  alarm callback: %08x sequence=%u\n", (uint32)alarm, (uint32)(alarm >> 32));
+				coreinit::WebDumpSleepTrace();
+			}
+			WebDumpThreads();
+		}
+		const auto remaining = std::chrono::duration<double, std::milli>(deadline - std::chrono::steady_clock::now());
+		if (remaining.count() <= 0)
+			return;
+		emscripten_futex_wait((volatile void*)&s_dumpThreadsRequest, 0, remaining.count());
+	}
+}
 
 // Input from the page. The page owns the key/mouse/gamepad mapping (web/shell/input.js): it sends one virtual
 // key per controller button (kWebVirtualKeyBase + playerIdx * kWebVirtualKeyStride + VPAD button id).
@@ -884,12 +911,12 @@ int main(int argc, char* argv[])
         {
             const auto end = std::chrono::steady_clock::now()+std::chrono::seconds(1);
             do {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                WebWaitStatsUntil(std::min(end, std::chrono::steady_clock::now()+std::chrono::milliseconds(10)));
                 PcPump();
             } while (std::chrono::steady_clock::now()<end && !PcStopped());
-            std::this_thread::sleep_until(end);
+            WebWaitStatsUntil(end);
         }
-        else std::this_thread::sleep_for(std::chrono::seconds(1));
+        else WebWaitStatsUntil(std::chrono::steady_clock::now()+std::chrono::seconds(1));
 		uint64 draws = 0;
 		uint64 swaps = 0;
 #if defined(CEMU_WEB_WEBGPU)
@@ -958,7 +985,7 @@ int main(int argc, char* argv[])
 			s_lastCalls = jcalls;
 		}
 		static int s_tick = 0;
-		if ((getenv("CEMU_DUMP_THREADS") && (++s_tick % 10) == 0) || s_dumpThreadsRequest.exchange(false))
+		if (getenv("CEMU_DUMP_THREADS") && (++s_tick % 10) == 0)
 			WebDumpThreads();
 	}
 	return 0;
