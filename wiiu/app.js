@@ -1128,6 +1128,7 @@ async function startEmulator(path, gameUrl, info = {}) {
       window.pcRecord?.("P1 AI (CalcAI) patch_p1ai.asm enabled");
     }
   } else {
+    try{await writeOpfsText("cemu/graphicPacks/PocketConsoleP1AI/patch_p1ai.asm","");}catch{}
     gfxEnv=gfxEnv.split("\n").filter(l=>l&&!l.startsWith("graphicPacks/PocketConsoleP1AI/")).join("\n");
   }
 
