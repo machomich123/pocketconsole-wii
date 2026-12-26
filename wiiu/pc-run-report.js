@@ -41,7 +41,7 @@ function persistHistory(force=false){
  lastHistory=now;
  try{localStorage.setItem(HISTORY,JSON.stringify(run.history));}catch{}
 }
-function persistEmergency(){if(!run?.emergency)return;try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency));lastEmergency=performance.now();}catch{}}
+function persistEmergency(force=false){if(!run?.emergency)return;if(!force&&run.state==="running"&&document.visibilityState==="visible")return;try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency));lastEmergency=performance.now();}catch{}}
 function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,peaks:run.peaks,[type]:point};if(performance.now()-lastEmergency>=30000)persistEmergency();
  // Local replay can stream individual checkpoints to its external host.
  // No diagnostics upload, network endpoint or extra retention on the phone.
@@ -49,7 +49,7 @@ function checkpoint(type,data){if(!run)return;const point={ms:Math.round(perform
 }
 const safe=x=>String(x).replace(/https?:\/\/[^\s]+/gi,"[url]").replace(/(?:\/opfs\/|\/game\/)[^\s]+/g,"[local path]").slice(0,500);
 function profile(){return{browser:navigator.userAgent,screen:{width:screen.width,height:screen.height,viewportWidth:innerWidth,viewportHeight:innerHeight,dpr:devicePixelRatio,touch:navigator.maxTouchPoints},cores:navigator.hardwareConcurrency,wasm:{shared:typeof SharedArrayBuffer==="function",isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==="function"},opfs:typeof navigator.storage?.getDirectory==="function"}}
-function flush(forceDisk=false){if(!run)return;if(!forceDisk&&run.state==="running"&&document.visibilityState==="visible")return;persistEmergency();persistHistory(forceDisk);if(!dirty)return;try{const {history,...snapshot}=run;localStorage.setItem(KEY,JSON.stringify(snapshot));lastSave=performance.now();dirty=false}catch{}}
+function flush(forceDisk=false){if(!run)return;if(!forceDisk&&run.state==="running"&&document.visibilityState==="visible")return;persistEmergency(forceDisk);persistHistory(forceDisk);if(!dirty)return;try{const {history,...snapshot}=run;localStorage.setItem(KEY,JSON.stringify(snapshot));lastSave=performance.now();dirty=false}catch{}}
 function event(type,data,force=false){if(!run)return;const e={ms:Math.round(performance.now()-base),type,data};
 if(type==="stage"&&run.startup.length<100&&/^(?:Play pressed|Preparing shared fonts|Shared font|Mobile race|Initializing|Allocat|Before memory|Memory grown|Shared memory|Before pthread|Preparing \d+ workers|Initial workers|Runtime initialized|Calling game|Dispatching game|Game entry|First emulated|First game)|System fonts found|Recompiler disabled|device ready|adapter uniform=|device uniform=|Activate graphic pack/.test(String(data)))run.startup.push(e);
 if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if(force&&type!=="input")flush(true)}
@@ -150,7 +150,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"183",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"184",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
