@@ -1905,6 +1905,25 @@ function pcInstallMipDrop(device, report = null) {
     halvedCount: 0, halvedUploads: 0, halvedSavedBytes: 0
   };
 
+  function oversize(dst, size, layout) {
+    const t = dst && dst.texture;
+    if (!t || !size) return false;
+    const sw = size.width ?? size[0] ?? 0, sh = size.height ?? size[1] ?? 0, sd = size.depthOrArrayLayers ?? size[2] ?? 1;
+    const mip = dst.mipLevel || 0;
+    const tw = Math.max(1, (t.width || 0) >> mip), th = Math.max(1, (t.height || 0) >> mip);
+    const td = t.depthOrArrayLayers || 1;
+    const o = dst.origin || {};
+    const ox = o.x ?? o[0] ?? 0, oy = o.y ?? o[1] ?? 0, oz = o.z ?? o[2] ?? 0;
+    if (sw + ox <= tw && sh + oy <= th && sd + oz <= td) return false;
+    stats.oversizeCount = (stats.oversizeCount || 0) + 1;
+    if (!stats.oversize) stats.oversize = {
+      fmt: String(t.format || ""), dim: t.dimension || "2d", tex: [t.width, t.height, td], mip,
+      origin: [ox, oy, oz], size: [sw, sh, sd], bpr: layout && layout.bytesPerRow || null
+    };
+    if (report) report({ ...stats });
+    return true;
+  }
+
   function texBytes(w, h, z, fmt, mips) {
     let block = 1, bpp = 4;
     if (/^bc[14]/.test(fmt)) { block = 4; bpp = 8; }
@@ -2144,6 +2163,7 @@ function pcInstallMipDrop(device, report = null) {
   };
 
   q.writeTexture = (dst, data, layout, size) => {
+    if (oversize(dst, size, layout)) return;
     const hInfo = dst && halved.get(dst.texture);
     if (hInfo && data) {
       const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
@@ -2191,6 +2211,7 @@ function pcInstallMipDrop(device, report = null) {
     }
 
     enc.copyBufferToTexture = (src, dst, size) => {
+      if (oversize(dst, size, src)) return;
       const st = src && staging.get(src.buffer);
       const hInfo = dst && halved.get(dst.texture);
       if (hInfo && !(st && st.bytes) && stats.halvedBypassCount < 2) {
