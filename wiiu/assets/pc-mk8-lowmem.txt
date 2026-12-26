@@ -2,7 +2,7 @@
 titleIds = 000500001010ec00,000500001010ed00,000500001010eb00
 name = PocketConsole low memory resolution
 path = "Mario Kart 8/PocketConsole mobile"
-version = 6
+version = 7
 
 [TextureRedefine]
 width = 640
@@ -18,6 +18,13 @@ height = 368
 formats = 0x019,0x806,0x80e
 overwriteWidth = 320
 overwriteHeight = 184
+
+[TextureRedefine]
+width = 1024
+height = 1024
+formats = 0x005,0x01d
+overwriteWidth = 256
+overwriteHeight = 256
 
 [TextureRedefine]
 width = 864
