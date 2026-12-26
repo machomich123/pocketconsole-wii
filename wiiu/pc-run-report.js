@@ -37,12 +37,12 @@ function recordHistory(row){
 function persistHistory(force=false){
  if(!run?.history?.recent.length)return;
  const now=performance.now();
- if(!force&&now-lastHistory<4000)return;
+ if(!force&&now-lastHistory<15000)return;
  lastHistory=now;
  try{localStorage.setItem(HISTORY,JSON.stringify(run.history));}catch{}
 }
 function persistEmergency(){if(!run?.emergency)return;try{localStorage.setItem(EMERGENCY,JSON.stringify(run.emergency));lastEmergency=performance.now();}catch{}}
-function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,peaks:run.peaks,[type]:point};if(performance.now()-lastEmergency>=750)persistEmergency();
+function checkpoint(type,data){if(!run)return;const point={ms:Math.round(performance.now()-base),data};run.emergency={...(run.emergency||{}),started:run.started,peaks:run.peaks,[type]:point};if(performance.now()-lastEmergency>=8000)persistEmergency();
  // Local replay can stream individual checkpoints to its external host.
  // No diagnostics upload, network endpoint or extra retention on the phone.
  if(typeof window.pcReplayTrace==="function"&&/^(nativeBegin|nativeEnd|gpuBurst|texturePaceBegin|texturePaceEnd|freezeWorker|freezeMain)$/.test(type)){try{window.pcReplayTrace({type,...point}).catch(()=>{})}catch{}}
@@ -52,7 +52,7 @@ function profile(){return{browser:navigator.userAgent,screen:{width:screen.width
 function flush(){if(!run)return;persistEmergency();persistHistory();if(!dirty)return;try{const {history,...snapshot}=run;localStorage.setItem(KEY,JSON.stringify(snapshot));lastSave=performance.now();dirty=false}catch{}}
 function event(type,data,force=false){if(!run)return;const e={ms:Math.round(performance.now()-base),type,data};
 if(type==="stage"&&run.startup.length<100&&/^(?:Play pressed|Preparing shared fonts|Shared font|Mobile race|Initializing|Allocat|Before memory|Memory grown|Shared memory|Before pthread|Preparing \d+ workers|Initial workers|Runtime initialized|Calling game|Dispatching game|Game entry|First emulated|First game)|System fonts found|Recompiler disabled|device ready|adapter uniform=|device uniform=|Activate graphic pack/.test(String(data)))run.startup.push(e);
-if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if((force&&type!=="input")||performance.now()-lastSave>4000)flush()}
+if(type==="input"){if(run.inputs.length<MAX)run.inputs.push(e);else run.inputsTruncated=true;}else{run.events.push(e);if(run.events.length>500)run.events.shift();}dirty=true;if((force&&type!=="input")||performance.now()-lastSave>15000)flush()}
 // Independent UI-side snapshot of renderer state. A stalled worker cannot hide the shared marker.
 const freezeOps=['idle','texture','view','bindGroup','pipelineSync','pipelineAsync','submit','copy','pass','finish','map','upload','shader','buffer','drawBatch'];
 let freezeCore={},freezeLastFrame=null,freezeProgressAt=0,freezePrevious=false,freezeLastSave=0,freezeWorkerAt=0;
@@ -150,7 +150,7 @@ function sampleFrameGap(){
 setInterval(freezeSample,1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"161",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"162",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -329,7 +329,7 @@ window.pcRunStopPrompt=phase=>{
 window.pcRunStop=()=>{if(run){persistHistory(true);run.state="stopped";event("stop","User stopped",true)}};
 window.addEventListener("pagehide",()=>{event("pagehide",document.visibilityState,true)});
 document.addEventListener("visibilitychange",()=>{event("visibility",document.visibilityState,true)});
-setInterval(flush,2000);
+setInterval(flush,15000);
 setInterval(sampleFrameGap,32);
 document.querySelector("#pcCopyRun").onclick=async()=>{flush();const report=JSON.stringify(window.pcRunReport());const out=document.querySelector("#pcTrace");out.hidden=false;out.textContent=report;try{await navigator.clipboard.writeText(report);document.querySelector("#pcReportStatus").textContent="Report copied. Paste it into ChatGPT.";}catch{document.querySelector("#pcReportStatus").textContent="Clipboard unavailable; select and copy the report below.";const r=document.createRange();r.selectNodeContents(out);getSelection().removeAllRanges();getSelection().addRange(r)}};
 
