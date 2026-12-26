@@ -20,13 +20,6 @@ overwriteWidth = 320
 overwriteHeight = 184
 
 [TextureRedefine]
-width = 1024
-height = 1024
-formats = 0x81e,0x80e,0x005
-overwriteWidth = 256
-overwriteHeight = 256
-
-[TextureRedefine]
 width = 864
 height = 480
 formats = 0x816,0x019
