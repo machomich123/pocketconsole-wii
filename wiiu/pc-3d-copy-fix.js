@@ -182,8 +182,8 @@ function pcInstall3DCopyFix(device, report = null) {
         const dMip = dst.mipLevel || 0;
         const fmt = String(dTex.format || "");
 
-        // Path A: Render-pass textureLoad blit into 3D depthSlice (2D -> 3D, zero staging buffers, bit-exact)
-        if (sTex.dimension === "2d" && (dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
+        // Path A disabled for 3D LUTs: force bit-exact Path B (copyTextureToBuffer -> copyBufferToTexture per slice)
+        if (false && sTex.dimension === "2d" && (dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
             sTex.format === dTex.format && isFloatOrNormRenderable(fmt)) {
           const ox = sx - dx, oy = sy - dy;
           const withOffset = ox !== 0 || oy !== 0;
