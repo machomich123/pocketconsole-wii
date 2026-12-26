@@ -403,7 +403,7 @@ function pcInstall3DCopyFix(device, report = null) {
   let fsOffMod = null;
   const zeroPipes = new Map();
   const offPipes = new Map();
-  const stats = { blits: 0, bufCopies: 0, slices: 0 };
+  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, slices: 0 };
 
   function ensureModules() {
     if (vsMod) return;
@@ -503,10 +503,34 @@ function pcInstall3DCopyFix(device, report = null) {
       return cb;
     };
 
+    enc.copyBufferToTexture = function(src, dst, copySize) {
+      const dTex = dst?.texture;
+      if (dTex && dTex.dimension === "3d") {
+        const [dx, dy, dz] = readOrigin(dst.origin);
+        const [w, h, d] = readSize(copySize);
+        if (d > 1 && src?.bytesPerRow && src?.rowsPerImage) {
+          const sliceBytes = src.bytesPerRow * src.rowsPerImage;
+          const baseOff = src.offset || 0;
+          for (let k = 0; k < d; k++) {
+            rawB2T(
+              { ...src, offset: baseOff + k * sliceBytes },
+              { ...dst, origin: [dx, dy, dz + k] },
+              [w, h, 1]
+            );
+          }
+          stats.b2t3d++;
+          stats.slices += d;
+          if (report) report({ ...stats });
+          return;
+        }
+      }
+      return rawB2T(src, dst, copySize);
+    };
+
     enc.copyTextureToTexture = function(src, dst, copySize) {
       const sTex = src?.texture;
       const dTex = dst?.texture;
-      if (sTex && dTex && sTex.dimension === "2d" && dTex.dimension === "3d") {
+      if (sTex && dTex && (sTex.dimension === "2d" || sTex.dimension === "3d") && dTex.dimension === "3d") {
         const [sx, sy, sz] = readOrigin(src.origin);
         const [dx, dy, dz] = readOrigin(dst.origin);
         const [w, h, d] = readSize(copySize);
@@ -514,8 +538,8 @@ function pcInstall3DCopyFix(device, report = null) {
         const dMip = dst.mipLevel || 0;
         const fmt = String(dTex.format || "");
 
-        // Path A: Render-pass textureLoad blit into 3D depthSlice (zero staging buffers, bit-exact)
-        if ((dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
+        // Path A: Render-pass textureLoad blit into 3D depthSlice (2D -> 3D, zero staging buffers, bit-exact)
+        if (sTex.dimension === "2d" && (dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
             sTex.format === dTex.format && isFloatOrNormRenderable(fmt)) {
           const ox = sx - dx, oy = sy - dy;
           const withOffset = ox !== 0 || oy !== 0;
@@ -575,7 +599,8 @@ function pcInstall3DCopyFix(device, report = null) {
               [w, h, 1]
             );
           }
-          stats.bufCopies++;
+          if (sTex.dimension === "3d") stats.c3d3d++;
+          else stats.bufCopies++;
           stats.slices += d;
           if (report) report({ ...stats });
           return;
