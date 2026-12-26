@@ -65,7 +65,7 @@ function pcInstallSwizzle(device){
  }
  const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
  let variants=0,rewrites=0,lastReport=0;
- const log=msg=>Module["print"]?.("[PCGPU] software swizzle "+msg);
+ const log=()=>{};
  function wrap(obj,name,fn){const orig=obj[name];if(typeof orig!=="function")return;Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){return fn.call(this,orig,args)}});}
  function tagTexture(tex){
   const cache=new Map();
