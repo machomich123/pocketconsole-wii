@@ -403,7 +403,11 @@ function pcInstall3DCopyFix(device, report = null) {
   let fsOffMod = null;
   const zeroPipes = new Map();
   const offPipes = new Map();
-  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, wt3d: 0, slices: 0 };
+  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, wt3d: 0, raw3d: 0, slices: 0, recent: [] };
+  function logOp(op) {
+    stats.recent.push(op);
+    if (stats.recent.length > 36) stats.recent.shift();
+  }
 
   function ensureModules() {
     if (vsMod) return;
@@ -579,6 +583,7 @@ function pcInstall3DCopyFix(device, report = null) {
           const dView = rawCreateView.call(dTex, {
             dimension: "3d", baseMipLevel: dMip, mipLevelCount: 1, baseArrayLayer: 0, arrayLayerCount: 1
           });
+          const fullSlice = dx === 0 && dy === 0 && w === dTex.width && h === dTex.height;
           for (let k = 0; k < d; k++) {
             const sView = rawCreateView.call(sTex, {
               dimension: "2d", baseMipLevel: sMip, mipLevelCount: 1, baseArrayLayer: sz + k, arrayLayerCount: 1
@@ -588,7 +593,7 @@ function pcInstall3DCopyFix(device, report = null) {
               : [{ binding: 0, resource: sView }];
             const bg = rawCreateBg({ layout: pipe.getBindGroupLayout(0), entries });
             const rp = rawRP({
-              colorAttachments: [{ view: dView, depthSlice: dz + k, loadOp: "load", storeOp: "store" }]
+              colorAttachments: [{ view: dView, depthSlice: dz + k, loadOp: fullSlice ? "clear" : "load", storeOp: "store" }]
             });
             rp.setViewport(dx, dy, w, h, 0, 1);
             rp.setScissorRect(dx, dy, w, h);
@@ -599,6 +604,7 @@ function pcInstall3DCopyFix(device, report = null) {
           }
           stats.blits++;
           stats.slices += d;
+          logOp(`A:${fmt}:${w}x${h}x${d}@z${dz}/${dTex.depthOrArrayLayers}`);
           if (report) report({ ...stats });
           return;
         }
@@ -627,9 +633,13 @@ function pcInstall3DCopyFix(device, report = null) {
           if (sTex.dimension === "3d") stats.c3d3d++;
           else stats.bufCopies++;
           stats.slices += d;
+          logOp(`B:${sTex.dimension}:${fmt}:${w}x${h}x${d}@z${dz}/${dTex.depthOrArrayLayers}`);
           if (report) report({ ...stats });
           return;
         }
+        stats.raw3d++;
+        logOp(`R:${sTex.dimension}:${fmt}:${w}x${h}x${d}@z${dz}/u${sTex.usage},${dTex.usage}`);
+        if (report) report({ ...stats });
       }
       return rawT2T(src, dst, copySize);
     };
