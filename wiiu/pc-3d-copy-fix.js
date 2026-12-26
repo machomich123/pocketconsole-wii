@@ -223,7 +223,7 @@ function pcInstall3DCopyFix(device, report = null) {
           }
           stats.blits++;
           stats.slices += d;
-          logOp(`A:${fmt}:${w}x${h}x${d}@z${dz}/${dTex.depthOrArrayLayers}`);
+          logOp(`A:${fmt}:${w}x${h}x${d}@s${sx},${sy},${sz}(${sTex.width}x${sTex.height})->z${dz}/${dTex.depthOrArrayLayers}`);
           if (report) report({ ...stats });
           return;
         }
