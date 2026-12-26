@@ -279,7 +279,6 @@ function pcInstallMipDrop(device, report = null) {
   };
 
   q.writeTexture = (dst, data, layout, size) => {
-    if (oversize(dst, size, layout)) return;
     const hInfo = dst && halved.get(dst.texture);
     if (hInfo && data) {
       const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
@@ -294,8 +293,11 @@ function pcInstallMipDrop(device, report = null) {
     if (info) {
       const lvl = dst.mipLevel || 0;
       if (lvl < info.drop) { stats.skippedUploads++; return; }
-      return origWriteTexture({ ...dst, mipLevel: lvl - info.drop }, data, layout, size);
+      const nd = { ...dst, mipLevel: lvl - info.drop };
+      if (oversize(nd, size, layout)) return;
+      return origWriteTexture(nd, data, layout, size);
     }
+    if (oversize(dst, size, layout)) return;
     return origWriteTexture(dst, data, layout, size);
   };
 
@@ -327,7 +329,6 @@ function pcInstallMipDrop(device, report = null) {
     }
 
     enc.copyBufferToTexture = (src, dst, size) => {
-      if (oversize(dst, size, src)) return;
       const st = src && staging.get(src.buffer);
       const hInfo = dst && halved.get(dst.texture);
       if (hInfo && !(st && st.bytes) && stats.halvedBypassCount < 2) {
@@ -352,12 +353,14 @@ function pcInstallMipDrop(device, report = null) {
       }
       const nSrc = st ? { ...src, buffer: materialize(st) } : src;
       const info = dst && dropped.get(dst.texture);
+      let nd = dst;
       if (info) {
         const lvl = dst.mipLevel || 0;
         if (lvl < info.drop) { stats.skippedUploads++; return; }
-        return origB2T(nSrc, { ...dst, mipLevel: lvl - info.drop }, size);
+        nd = { ...dst, mipLevel: lvl - info.drop };
       }
-      return origB2T(nSrc, dst, size);
+      if (oversize(nd, size, src)) return;
+      return origB2T(nSrc, nd, size);
     };
     enc.copyTextureToTexture = (src, dst, size) => {
       const sH = src && halved.get(src.texture);
