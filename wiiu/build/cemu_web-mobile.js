@@ -1171,11 +1171,12 @@ function pcInstallSwizzle(device){
     // WebKit GPUProcess & MTLCompilerService drain autoreleasepool / transient LLVM compiler RAM.
     let timer;
     try{
-       const timedOut=await Promise.race([device.queue.onSubmittedWorkDone().then(()=>false),new Promise(r=>timer=setTimeout(()=>r(true),300))]);
+       const waitCap=loading?300:40;
+       const timedOut=await Promise.race([device.queue.onSubmittedWorkDone().then(()=>false),new Promise(r=>timer=setTimeout(()=>r(true),waitCap))]);
        if(timedOut)cost.fenceTimeouts=(cost.fenceTimeouts||0)+1;
        cost.maxWaitMs=Math.max(cost.maxWaitMs||0,Math.round(performance.now()-start));
       }finally{clearTimeout(timer);}
-    const breather=loading?80:compiledBurst>=4?(Module.pcGpFast?16:48):Math.max(8,50-(performance.now()-windowAt));
+    const breather=loading?80:compiledBurst>=4?8:Math.max(4,20-(performance.now()-windowAt));
     await new Promise(r=>setTimeout(r,breather));
     windowAt=performance.now();windowCount=0;
     cost.pauses++;cost.paceMs+=windowAt-start;
