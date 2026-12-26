@@ -5,6 +5,14 @@ path = "Mario Kart 8/PocketConsole mobile"
 version = 6
 
 [TextureRedefine]
+width = 1280
+height = 720
+formatsExcluded = 0x41A,0x431
+tileModesExcluded = 0x001
+overwriteWidth = 960
+overwriteHeight = 540
+
+[TextureRedefine]
 width = 640
 height = 360
 formats = 0x019,0x806,0x80e
