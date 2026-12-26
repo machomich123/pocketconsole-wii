@@ -24,6 +24,7 @@ function pcInstallTexPool(device, report = null, { maxPerKey = 64, maxTotal = 25
     const h = sz.height ?? sz[1] ?? 0;
     const z = sz.depthOrArrayLayers ?? sz[2] ?? 1;
     if (w < 1 || w > 32 || h < 1 || h > 32 || z < 1 || z > 5) return null;
+    if (w <= 8 && h <= 8) return null; // Never recycle 8x8 rg11b10ufloat 3D-LUT slice render targets!
     return { key: `${w}x${h}x${z}`, bytes: w * h * z * 4 };
   }
 
