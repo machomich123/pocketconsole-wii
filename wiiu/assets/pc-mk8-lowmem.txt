@@ -22,15 +22,14 @@ overwriteHeight = 184
 [TextureRedefine]
 width = 1024
 height = 1024
-formatsExcluded = 0x031,0x032,0x033,0x034,0x035,0x431,0x432,0x433
+formats = 0x81e,0x80e,0x005
 overwriteWidth = 256
 overwriteHeight = 256
 
 [TextureRedefine]
-width = 1024
-height = 1024
-depth = 2
-formatsExcluded = 0x031,0x032,0x033,0x034,0x035,0x431,0x432,0x433
+width = 2048
+height = 2048
+formats = 0x81e,0x80e
 overwriteWidth = 256
 overwriteHeight = 256
 

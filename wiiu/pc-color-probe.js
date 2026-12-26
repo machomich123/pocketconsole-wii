@@ -270,7 +270,7 @@ function pcInstallColorProbe(device, report) {
 
   // Zero overhead during menu & track loading (menu already proved healthy blue [17,179,239]):
   // only capture cleanly once inside the race!
-  const triggerPoints = [9200, 10200, 11200];
+  const triggerPoints = [9200, 10200, 11200, 12400, 13600, 15000];
   let nextIdx = 0;
   const origSubmit = q.submit.bind(q);
   q.submit = function(cbs) {

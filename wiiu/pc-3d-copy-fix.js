@@ -22,10 +22,18 @@ function pcInstall3DCopyFix(device, report = null) {
   let fsOffMod = null;
   const zeroPipes = new Map();
   const offPipes = new Map();
-  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, wt3d: 0, raw3d: 0, slices: 0, recent: [] };
+  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, wt3d: 0, raw3d: 0, pass: 0, slices: 0, recent: [] };
+  const texIds = new WeakMap();
+  let nextTexId = 1;
+  function texId(t) {
+    if (!t) return 0;
+    let id = texIds.get(t);
+    if (!id) { id = nextTexId++; texIds.set(t, id); }
+    return id;
+  }
   function logOp(op) {
     stats.recent.push(op);
-    if (stats.recent.length > 36) stats.recent.shift();
+    if (stats.recent.length > 80) stats.recent.shift();
   }
 
   function ensureModules() {
@@ -101,6 +109,8 @@ function pcInstall3DCopyFix(device, report = null) {
     if (dTex && dTex.dimension === "3d") {
       const [dx, dy, dz] = readOrigin(dst.origin);
       const [w, h, d] = readSize(size);
+      logOp(`W:${dTex.format}:${w}x${h}x${d}@z${dz}/${dTex.depthOrArrayLayers}`);
+      if (report) report({ ...stats });
       if (d > 1 && layout?.bytesPerRow && layout?.rowsPerImage) {
         const sliceBytes = layout.bytesPerRow * layout.rowsPerImage;
         const baseOff = layout.offset || 0;
@@ -156,6 +166,8 @@ function pcInstall3DCopyFix(device, report = null) {
       if (dTex && dTex.dimension === "3d") {
         const [dx, dy, dz] = readOrigin(dst.origin);
         const [w, h, d] = readSize(copySize);
+        logOp(`B2T:${dTex.format}:${w}x${h}x${d}@z${dz}/${dTex.depthOrArrayLayers} id${texId(dTex)}`);
+        if (report) report({ ...stats });
         if (d > 1 && src?.bytesPerRow && src?.rowsPerImage) {
           const sliceBytes = src.bytesPerRow * src.rowsPerImage;
           const baseOff = src.offset || 0;
@@ -259,6 +271,17 @@ function pcInstall3DCopyFix(device, report = null) {
         stats.raw3d++;
         logOp(`R:${sTex.dimension}:${fmt}:${w}x${h}x${d}@z${dz}/u${sTex.usage},${dTex.usage}`);
         if (report) report({ ...stats });
+      }
+      if (sTex && dTex) {
+        const [sx, sy, sz] = readOrigin(src.origin);
+        const [dx, dy, dz] = readOrigin(dst.origin);
+        const [w, h, d] = readSize(copySize);
+        const sl = sTex.depthOrArrayLayers || 1, dl = dTex.depthOrArrayLayers || 1;
+        if (d > 1 || sz > 0 || dz > 0 || sl > 1 || dl > 1) {
+          stats.pass++;
+          logOp(`P:${sTex.dimension}:${sTex.format}:${sTex.width}x${sTex.height}x${sl}(s${sx},${sy},${sz})->${dTex.dimension}:${dTex.format}:${dTex.width}x${dTex.height}x${dl}(d${dx},${dy},${dz}) copy:${w}x${h}x${d} id${texId(sTex)}->${texId(dTex)}`);
+          if (report) report({ ...stats });
+        }
       }
       return rawT2T(src, dst, copySize);
     };
