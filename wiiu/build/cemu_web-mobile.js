@@ -1322,7 +1322,7 @@ function pcInstallSwizzle(device){
   // Persist the exact WGSL variant used by this pipeline, never Metal binaries.
   const store=typeof pcShaderStore==="undefined"?null:pcShaderStore;
   const input=store && info.desc.code.length<200000 ? new TextEncoder().encode("swizzle1:"+key+"\\n"+info.desc.code):null;
-  const reuse=null;
+  const reuse=input && store.find(input,3);
   const code=reuse?new TextDecoder().decode(reuse):pcRewriteSwizzle(info.desc.code,map);
   if(reuse)cost.variantHits=(cost.variantHits||0)+1;
   if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
