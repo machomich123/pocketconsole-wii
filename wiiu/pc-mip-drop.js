@@ -41,7 +41,6 @@ function pcInstallMipDrop(device, report = null) {
     if (!st.native) {
       st.native = makeBuffer(st.desc);
       if (st.bytes) origWriteBuffer(st.native, 0, st.bytes);
-      st.bytes = null;
     }
     return st.native;
   }
@@ -120,17 +119,20 @@ function pcInstallMipDrop(device, report = null) {
   q.writeBuffer = (buf, off, data, dataOffset = 0, size) => {
     const st = staging.get(buf);
     if (!st) return origWriteBuffer(buf, off, data, dataOffset, size);
-    if (!st.native && !off && data) {
+    if (data) {
       const isBuf = data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer);
       const elem = isBuf ? 1 : (data.BYTES_PER_ELEMENT || 1);
       const baseOff = isBuf ? 0 : (data.byteOffset || 0);
       const byteOff = baseOff + (dataOffset || 0) * elem;
-      const avail = (isBuf ? data.byteLength : data.byteLength) - (dataOffset || 0) * elem;
+      const avail = data.byteLength - (dataOffset || 0) * elem;
       const byteLen = size !== undefined ? size * elem : avail;
-      if (byteLen > 0 && byteLen <= buf.size) {
+      const dstOff = off || 0;
+      if (byteLen > 0 && dstOff >= 0 && dstOff + byteLen <= buf.size) {
         const view = new Uint8Array(isBuf ? data : data.buffer, byteOff, byteLen);
-        st.bytes = view.slice();
-        return;
+        if (!st.bytes) st.bytes = new Uint8Array(buf.size);
+        st.bytes.set(view, dstOff);
+        // Keep the CPU copy for halved-BC subsampling even when native was already materialized.
+        if (!st.native && !dstOff && byteLen === buf.size) return;
       }
     }
     return origWriteBuffer(materialize(st), off, data, dataOffset, size);
@@ -307,7 +309,7 @@ function pcInstallMipDrop(device, report = null) {
     enc.copyBufferToTexture = (src, dst, size) => {
       const st = src && staging.get(src.buffer);
       const hInfo = dst && halved.get(dst.texture);
-      if (hInfo && !(st && st.bytes && !st.native) && stats.halvedBypassCount < 2) {
+      if (hInfo && !(st && st.bytes) && stats.halvedBypassCount < 2) {
         stats.halvedBypassCount = (stats.halvedBypassCount || 0) + 1;
         stats.halvedBypass = { orig: hInfo.w + 'x' + hInfo.h, dst: hInfo.nw + 'x' + hInfo.nh,
           size: (size?.width ?? size?.[0]) + 'x' + (size?.height ?? size?.[1]),
@@ -316,7 +318,7 @@ function pcInstallMipDrop(device, report = null) {
           off: src?.offset, bpr: src?.bytesPerRow };
         if (report) report({ ...stats });
       }
-      if (hInfo && st && st.bytes && !st.native) {
+      if (hInfo && st && st.bytes) {
         const { out, outRow } = subsampleBC(
           st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
           hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp, hInfo.step
