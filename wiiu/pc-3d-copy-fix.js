@@ -22,7 +22,7 @@ function pcInstall3DCopyFix(device, report = null) {
   let fsOffMod = null;
   const zeroPipes = new Map();
   const offPipes = new Map();
-  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, slices: 0 };
+  const stats = { blits: 0, bufCopies: 0, c3d3d: 0, b2t3d: 0, wt3d: 0, slices: 0 };
 
   function ensureModules() {
     if (vsMod) return;
@@ -91,6 +91,31 @@ function pcInstall3DCopyFix(device, report = null) {
 
   const q = device.queue;
   const rawSubmit = q.submit.bind(q);
+  const rawWriteTexture = q.writeTexture.bind(q);
+  q.writeTexture = function(dst, data, layout, size) {
+    const dTex = dst?.texture;
+    if (dTex && dTex.dimension === "3d") {
+      const [dx, dy, dz] = readOrigin(dst.origin);
+      const [w, h, d] = readSize(size);
+      if (d > 1 && layout?.bytesPerRow && layout?.rowsPerImage) {
+        const sliceBytes = layout.bytesPerRow * layout.rowsPerImage;
+        const baseOff = layout.offset || 0;
+        for (let k = 0; k < d; k++) {
+          rawWriteTexture(
+            { ...dst, origin: [dx, dy, dz + k] },
+            data,
+            { ...layout, offset: baseOff + k * sliceBytes },
+            [w, h, 1]
+          );
+        }
+        stats.wt3d++;
+        stats.slices += d;
+        if (report) report({ ...stats });
+        return;
+      }
+    }
+    return rawWriteTexture(dst, data, layout, size);
+  };
   const cbDeferred = new WeakMap();
   q.submit = function(cbs) {
     const res = rawSubmit(cbs);
