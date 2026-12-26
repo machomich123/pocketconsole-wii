@@ -6759,13 +6759,18 @@ void WebGPUTexture::AllocateOnHost()
 	}
 	WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
 	td.format = fi.format;
-	uint32 w = std::max<uint32>(1, width), h = std::max<uint32>(1, height);
+	// Graphic-pack texture rules (overwriteInfo) resize the effective host texture.
+	// Cemu core already scales viewports/scissors/copy rects to the effective size.
+	uint32 allocW = overwriteInfo.hasResolutionOverwrite ? (uint32)std::max<sint32>(1, overwriteInfo.width) : width;
+	uint32 allocH = overwriteInfo.hasResolutionOverwrite ? (uint32)std::max<sint32>(1, overwriteInfo.height) : height;
+	uint32 allocD = overwriteInfo.hasResolutionOverwrite ? (uint32)std::max<sint32>(1, overwriteInfo.depth) : depth;
+	uint32 w = std::max<uint32>(1, allocW), h = std::max<uint32>(1, allocH);
 	if (fi.blockSize == 4)
 	{
 		w = (w + 3) & ~3u;
 		h = (h + 3) & ~3u;
 	}
-	td.size = {w, h, std::max<uint32>(1, depth)};
+	td.size = {w, h, std::max<uint32>(1, allocD)};
 	switch (dim)
 	{
 	case Latte::E_DIM::DIM_3D:
