@@ -563,8 +563,8 @@ function pcInstall3DCopyFix(device, report = null) {
         const dMip = dst.mipLevel || 0;
         const fmt = String(dTex.format || "");
 
-        // Path A disabled for 3D LUTs: force bit-exact Path B (copyTextureToBuffer -> copyBufferToTexture per slice)
-        if (false && sTex.dimension === "2d" && (dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
+        // Path A: Render-pass textureLoad blit into 3D depthSlice (2D -> 3D, zero staging buffers, bit-exact)
+        if (sTex.dimension === "2d" && (dTex.usage & 16) && (sTex.usage & 4) && (sTex.sampleCount || 1) === 1 &&
             sTex.format === dTex.format && isFloatOrNormRenderable(fmt)) {
           const ox = sx - dx, oy = sy - dy;
           const withOffset = ox !== 0 || oy !== 0;
@@ -1322,7 +1322,7 @@ function pcInstallSwizzle(device){
   // Persist the exact WGSL variant used by this pipeline, never Metal binaries.
   const store=typeof pcShaderStore==="undefined"?null:pcShaderStore;
   const input=store && info.desc.code.length<200000 ? new TextEncoder().encode("swizzle1:"+key+"\\n"+info.desc.code):null;
-  const reuse=input && store.find(input,3);
+  const reuse=null;
   const code=reuse?new TextDecoder().decode(reuse):pcRewriteSwizzle(info.desc.code,map);
   if(reuse)cost.variantHits=(cost.variantHits||0)+1;
   if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
