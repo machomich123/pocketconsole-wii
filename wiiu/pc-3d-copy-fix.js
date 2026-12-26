@@ -259,6 +259,10 @@ function pcInstall3DCopyFix(device, report = null) {
         stats.raw3d++;
         logOp(`R:${sTex.dimension}:${fmt}:${w}x${h}x${d}@z${dz}/u${sTex.usage},${dTex.usage}`);
         if (report) report({ ...stats });
+      } else if (dTex && dTex.dimension !== "3d" && ((dTex.depthOrArrayLayers || 1) > 1 || readOrigin(dst?.origin)[2] > 0)) {
+        stats.raw2d = (stats.raw2d || 0) + 1;
+        logOp(`N:${sTex?.dimension}:${sTex?.format}->${dTex.dimension}:${dTex.format}:${readSize(copySize).join("x")}@s${readOrigin(src?.origin)}->d${readOrigin(dst?.origin)}/${dTex.depthOrArrayLayers}`);
+        if (report) report({ ...stats });
       }
       return rawT2T(src, dst, copySize);
     };

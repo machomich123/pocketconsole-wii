@@ -640,6 +640,10 @@ function pcInstall3DCopyFix(device, report = null) {
         stats.raw3d++;
         logOp(`R:${sTex.dimension}:${fmt}:${w}x${h}x${d}@z${dz}/u${sTex.usage},${dTex.usage}`);
         if (report) report({ ...stats });
+      } else if (dTex && dTex.dimension !== "3d" && ((dTex.depthOrArrayLayers || 1) > 1 || readOrigin(dst?.origin)[2] > 0)) {
+        stats.raw2d = (stats.raw2d || 0) + 1;
+        logOp(`N:${sTex?.dimension}:${sTex?.format}->${dTex.dimension}:${dTex.format}:${readSize(copySize).join("x")}@s${readOrigin(src?.origin)}->d${readOrigin(dst?.origin)}/${dTex.depthOrArrayLayers}`);
+        if (report) report({ ...stats });
       }
       return rawT2T(src, dst, copySize);
     };
@@ -2187,6 +2191,15 @@ function pcInstallMipDrop(device, report = null) {
     enc.copyBufferToTexture = (src, dst, size) => {
       const st = src && staging.get(src.buffer);
       const hInfo = dst && halved.get(dst.texture);
+      if (hInfo && !(st && st.bytes && !st.native) && stats.halvedBypassCount < 2) {
+        stats.halvedBypassCount = (stats.halvedBypassCount || 0) + 1;
+        stats.halvedBypass = { orig: hInfo.w + 'x' + hInfo.h, dst: hInfo.nw + 'x' + hInfo.nh,
+          size: (size?.width ?? size?.[0]) + 'x' + (size?.height ?? size?.[1]),
+          hasSt: !!st, hasBytes: !!(st && st.bytes), native: !!(st && st.native),
+          buf: src && src.buffer && (src.buffer.label || src.buffer.size) || null,
+          off: src?.offset, bpr: src?.bytesPerRow };
+        if (report) report({ ...stats });
+      }
       if (hInfo && st && st.bytes && !st.native) {
         const { out, outRow } = subsampleBC(
           st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
