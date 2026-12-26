@@ -21,3 +21,4 @@ moduleMatches = rpx
 
 0x021c0b7c = b _p1_enable_ai
 0x021c2ce8 = nop
+0x02191420 = nop
