@@ -13,6 +13,9 @@ lis r3, 0x1019
 lwz r3, -0x7ac8(r3)
 cmpwi r3, 0
 beq _done
+lwz r12, 0x70(r3)
+cmpwi r12, 0
+beq _done
 lwz r4, 0x50(r31)
 li r5, 0
 bl 0x0218f95c
