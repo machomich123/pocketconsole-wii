@@ -1,5 +1,5 @@
 import {setupUpload} from "./pc-upload.js?v=119";
-import "./pc-run-report.js?v=193";
+import "./pc-run-report.js?v=194";
 import {progressFor} from "./pc-progress.js?v=119";
 function shouldRecoverScheduler(query,previous){
  return query.get("profile")==="safe" && query.has("nofastyield") &&
@@ -124,7 +124,8 @@ function saveLogFile(file){
 document.querySelector("#pcSaveLogs").onclick=()=>saveLogFile(makeLogFile());
 const resetUpload=setupUpload(document.querySelector("#pcCopyAll"),()=>{
  const {current,previous:prior}=window.pcRunReport();
- return {schema:1,run:current||prior,memory:current?memSamples.slice():[],
+ const tiny=(()=>{try{return JSON.parse(localStorage.getItem("pc.wiiu.tiny.v1")||"null")}catch{return null}})();
+ return {schema:1,run:current||prior,tiny,memory:current?memSamples.slice():[],
   gpu:current?gpuLines.slice():previousGpu.slice(),boot:current?trace.slice():previous.slice()};
 });
 document.querySelector("#pcShareLogs").onclick=async()=>{
@@ -174,7 +175,7 @@ async function boot(){
  show(missing.length?'Missing: '+missing.join(', '):'Browser APIs ready · experimental Wii U core ('+(window.pcMem1792?'1.61':window.pcCompactMemory?'2.00':'2.31')+' GiB shared memory)',missing.length>0);
  if(missing.length){document.querySelector('#pcChoose').disabled=true;document.querySelector('#pcPlay').disabled=true;document.querySelector('#pcDemo').disabled=true;return}
  await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='./build/cemu_web-mobile.js?v=193';s.onload=resolve;s.onerror=()=>reject(Error('Could not load Cemu runtime'));document.head.appendChild(s)});
- await import('./app.js?pc=193');
+ await import('./app.js?pc=194');
  // V78: block iOS Safari/Edge long-press copy menu and pinch/double-tap zoom on gamepad controls
  const pad=document.querySelector('#pcPad');
  if(pad){
