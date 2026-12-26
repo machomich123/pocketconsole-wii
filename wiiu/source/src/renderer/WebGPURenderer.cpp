@@ -89,6 +89,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE const uint8* cemu_web_screenshot_ptr() { return 
 
 // Batched render pass encoder command flush: replaces ~500k/s Wasm->JS WebGPU calls + BigInt marshaling with ~5k/s tight JS loops
 EM_JS(void, wgr_flush_pass_cmds, (WGPURenderPassEncoder passPtr, const uint32* ptr, uint32 wordCount), {
+	// Batched pass state cache: skip redundant WebGPU encoder calls that repeat the
+	// same pipeline/bind group/vertex/index/viewport/scissor state inside one flush.
 	var objs = WebGPU.Internals.jsObjects;
 	var pass = objs[passPtr >>> 0];
 	if (!pass) return;
@@ -97,61 +99,94 @@ EM_JS(void, wgr_flush_pass_cmds, (WGPURenderPassEncoder passPtr, const uint32* p
 	var f32 = HEAPF32;
 	var i = ptr >>> 2;
 	var end = i + (wordCount >>> 0);
-	var lastBufPtr = 0;
-	var lastBuf = null;
+	var lastPipe = -1;
+	var lastBg = [];
+	var vbPtr = [], vbBuf = [], vbOff = [], vbSize = [];
+	var ibPtr = -1, ibFmt = -1, ibOff = -1;
+	var lastView = null, lastScissor = null, lastStencil = -1, lastBlend = null;
 	var bc = self._wgrBlendColor || (self._wgrBlendColor = {r: 0, g: 0, b: 0, a: 0});
 	while (i < end) {
 		var op = u32[i++];
 		switch (op) {
-		case 1: // setPipeline(pipe)
-			pass.setPipeline(objs[u32[i++]]);
+		case 1: {
+			var pp = u32[i++];
+			if (pp !== lastPipe) { lastPipe = pp; pass.setPipeline(objs[pp]); }
 			break;
-		case 2: { // setBindGroup(group, bg, dynCount, dyn...)
+		}
+		case 2: {
 			var g = u32[i++];
-			var bg = objs[u32[i++]];
+			var bgp = u32[i++];
 			var n = u32[i++];
-			if (n === 0)
-				pass.setBindGroup(g, bg);
-			else {
-				pass.setBindGroup(g, bg, u32, i, n);
+			if (n === 0) {
+				if (lastBg[g] !== bgp) { lastBg[g] = bgp; pass.setBindGroup(g, objs[bgp]); }
+			} else {
+				lastBg[g] = -1;
+				pass.setBindGroup(g, objs[bgp], u32, i, n);
 				i += n;
 			}
 			break;
 		}
-		case 3: { // setVertexBuffer(slot, buf, off32, sz32)
+		case 3: {
 			var slot = u32[i++];
 			var bp = u32[i++];
-			if (bp !== lastBufPtr) { lastBufPtr = bp; lastBuf = objs[bp]; }
-			pass.setVertexBuffer(slot, lastBuf, u32[i++], u32[i++]);
+			var off = u32[i++];
+			var sz = u32[i++];
+			if (vbPtr[slot] !== bp || vbOff[slot] !== off || vbSize[slot] !== sz) {
+				vbPtr[slot] = bp; vbOff[slot] = off; vbSize[slot] = sz;
+				pass.setVertexBuffer(slot, objs[bp], off, sz);
+			}
 			break;
 		}
-		case 4: { // setIndexBuffer(buf, isU32, off32)
+		case 4: {
 			var ibp = u32[i++];
-			var fmt = u32[i++] ? 'uint32' : 'uint16';
-			pass.setIndexBuffer(objs[ibp], fmt, u32[i++]);
+			var fmt = u32[i++] ? 1 : 0;
+			var ioff = u32[i++];
+			if (ibPtr !== ibp || ibFmt !== fmt || ibOff !== ioff) {
+				ibPtr = ibp; ibFmt = fmt; ibOff = ioff;
+				pass.setIndexBuffer(objs[ibp], fmt ? 'uint32' : 'uint16', ioff);
+			}
 			break;
 		}
-		case 5: // setViewport(x, y, w, h, mn, mx)
-			pass.setViewport(f32[i], f32[i + 1], f32[i + 2], f32[i + 3], f32[i + 4], f32[i + 5]);
+		case 5: {
+			var v0 = f32[i], v1 = f32[i + 1], v2 = f32[i + 2], v3 = f32[i + 3], v4 = f32[i + 4], v5 = f32[i + 5];
 			i += 6;
+			var lv = lastView;
+			if (!lv || lv[0] !== v0 || lv[1] !== v1 || lv[2] !== v2 || lv[3] !== v3 || lv[4] !== v4 || lv[5] !== v5) {
+				lastView = [v0, v1, v2, v3, v4, v5];
+				pass.setViewport(v0, v1, v2, v3, v4, v5);
+			}
 			break;
-		case 6: // setScissorRect(x, y, w, h)
-			pass.setScissorRect(u32[i], u32[i + 1], u32[i + 2], u32[i + 3]);
+		}
+		case 6: {
+			var s0 = u32[i], s1 = u32[i + 1], s2 = u32[i + 2], s3 = u32[i + 3];
 			i += 4;
+			var ls = lastScissor;
+			if (!ls || ls[0] !== s0 || ls[1] !== s1 || ls[2] !== s2 || ls[3] !== s3) {
+				lastScissor = [s0, s1, s2, s3];
+				pass.setScissorRect(s0, s1, s2, s3);
+			}
 			break;
-		case 7: // setStencilReference(ref)
-			pass.setStencilReference(u32[i++]);
+		}
+		case 7: {
+			var sr = u32[i++];
+			if (sr !== lastStencil) { lastStencil = sr; pass.setStencilReference(sr); }
 			break;
-		case 8: // setBlendConstant(r, g, b, a)
+		}
+		case 8: {
 			bc.r = f32[i]; bc.g = f32[i + 1]; bc.b = f32[i + 2]; bc.a = f32[i + 3];
 			i += 4;
-			pass.setBlendConstant(bc);
+			var lb = lastBlend;
+			if (!lb || lb[0] !== bc.r || lb[1] !== bc.g || lb[2] !== bc.b || lb[3] !== bc.a) {
+				lastBlend = [bc.r, bc.g, bc.b, bc.a];
+				pass.setBlendConstant(bc);
+			}
 			break;
-		case 9: // drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
+		}
+		case 9:
 			pass.drawIndexed(u32[i], u32[i + 1], u32[i + 2], i32[i + 3], u32[i + 4]);
 			i += 5;
 			break;
-		case 10: // draw(vertexCount, instanceCount, firstVertex, firstInstance)
+		case 10:
 			pass.draw(u32[i], u32[i + 1], u32[i + 2], u32[i + 3]);
 			i += 4;
 			break;
