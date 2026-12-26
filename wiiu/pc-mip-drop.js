@@ -26,7 +26,10 @@ function pcInstallMipDrop(device, report = null) {
     if (!t || !size) return false;
     const sw = size.width ?? size[0] ?? 0, sh = size.height ?? size[1] ?? 0, sd = size.depthOrArrayLayers ?? size[2] ?? 1;
     const mip = dst.mipLevel || 0;
-    const tw = Math.max(1, (t.width || 0) >> mip), th = Math.max(1, (t.height || 0) >> mip);
+    const fmt = String(t.format || "");
+    const isBC = /^bc/.test(fmt);
+    const align = v => isBC ? Math.max(4, Math.ceil(v / 4) * 4) : Math.max(1, v);
+    const tw = align((t.width || 0) >> mip), th = align((t.height || 0) >> mip);
     const td = t.depthOrArrayLayers || 1;
     const o = dst.origin || {};
     const ox = o.x ?? o[0] ?? 0, oy = o.y ?? o[1] ?? 0, oz = o.z ?? o[2] ?? 0;

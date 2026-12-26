@@ -131,6 +131,22 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
     const pass=enc.beginRenderPass({colorAttachments:[{view:dst.createView(),loadOp:'clear',storeOp:'store'}]});
     pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.draw(3);pass.end();
   }
+  function safeRead(read,src,layout,size){
+    const t=src&&src.texture;
+    if(!t||!size)return read(src,layout,size);
+    const mip=src.mipLevel||0;
+    const bw=Math.max(1,(t.width||0)>>mip), bh=Math.max(1,(t.height||0)>>mip), bd=t.depthOrArrayLayers||1;
+    const o=src.origin||{}, ox=o.x??o[0]??0, oy=o.y??o[1]??0, oz=o.z??o[2]??0;
+    const sw=size.width??size[0]??0, sh=size.height??size[1]??0, sd=size.depthOrArrayLayers??size[2]??1;
+    if(sw+ox<=bw&&sh+oy<=bh&&sd+oz<=bd)return read(src,layout,size);
+    const nw=Math.max(0,Math.min(sw,bw-ox)), nh=Math.max(0,Math.min(sh,bh-oy)), nd=Math.max(0,Math.min(sd,bd-oz));
+    stats.readClamped=(stats.readClamped||0)+1;
+    if(!stats.readClamp)stats.readClamp={fmt:String(t.format||''),tex:[t.width,t.height,bd],mip,origin:[ox,oy,oz],size:[sw,sh,sd],clamped:[nw,nh,nd],bpr:layout&&layout.bytesPerRow||null};
+    report({...stats});
+    if(!nw||!nh||!nd)return;
+    const cs=Array.isArray(size)?[nw,nh,nd]:{...size,width:nw,height:nh,depthOrArrayLayers:nd};
+    return read(src,layout,cs);
+  }
   device.createCommandEncoder = (...args) => {
     const enc=makeEncoder(...args);
     const read=enc.copyTextureToBuffer.bind(enc),copy=enc.copyBufferToTexture.bind(enc);
@@ -139,7 +155,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
       if(!pending)return;
       const {src,layout,size,s}=pending;
       pending=null;
-      read(src,{...layout,buffer:real(s)},size);
+      safeRead(read,src,{...layout,buffer:real(s)},size);
     }
     for(const k of ['finish','beginRenderPass','beginComputePass','copyTextureToTexture','copyBufferToBuffer','clearBuffer']){
       const orig=enc[k].bind(enc);
@@ -165,13 +181,13 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
     enc.copyTextureToBuffer=(src,layout,size)=>{
       flush();
       const s=states.get(layout.buffer);
-      if(!s)return read(src,layout,size);
+      if(!s)return safeRead(read,src,layout,size);
       if(!s.native && !s.bytes && s.desc.size===unit && !layout.offset &&
          layout.bytesPerRow===8192 && full(src,size) &&
          src.texture.format==='depth32float' && (src.texture.usage&4)){
         pending={src,layout,size,s};return;
       }
-      return read(src,{...layout,buffer:real(s)},size);
+      return safeRead(read,src,{...layout,buffer:real(s)},size);
     };
     enc.copyBufferToTexture=(layout,dst,size)=>{
       const s=states.get(layout.buffer), t=dst.texture;
