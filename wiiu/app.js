@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=232":useMobile?"./assets/pc-mk8-mobile.txt?v=232":"./assets/pc-mk8-lowmem.txt?v=232");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=233":useMobile?"./assets/pc-mk8-mobile.txt?v=233":"./assets/pc-mk8-lowmem.txt?v=233");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1254,7 +1254,7 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcBurstGuard: query.has("burstguard"),
     pcReplayProfile: location.hostname==="127.0.0.1" ? window.__pcReplayProfile||null : null,
     onAbort: (why)=>window.pcRecord?.("Runtime abort: "+String(why)),
-    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=195":"cemu_web-1792m.wasm?v=195"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
+    locateFile: (p) => new URL("./build/" + (window.pcCompactMemory && p === "cemu_web.wasm" ? (query.has("mem1792")?(query.has("microcache")?"cemu_web-1792m-microcache.wasm?v=196":"cemu_web-1792m.wasm?v=196"):query.has("microcache")?"cemu_web-compact-microcache.wasm":query.has("tinycache")?"cemu_web-compact-tinycache.wasm":query.has("lowcache")?"cemu_web-compact-lowcache.wasm":"cemu_web-compact.wasm") : p), location.href).href,
     print: handleOutput,
     printErr: handleOutput,
     canvas: $("canvas"),
