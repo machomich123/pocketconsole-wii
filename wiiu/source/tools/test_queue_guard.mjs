@@ -58,12 +58,8 @@ console.log('15 queue guard cases passed');
   const installSteady = vm.runInNewContext(source + '\npcInstallQueueGuard', {
     setTimeout, clearTimeout, performance, Module: {pcGrandPrixPacing:true,pcSmoothGate:gate.buffer}
   });
-  const fences = [];
-  const queue = {submit() {}, onSubmittedWorkDone: () => {
-    const fence=Promise.withResolvers();
-    fences.push(fence);
-    return fence.promise;
-  }};
+  const fence = Promise.withResolvers();
+  const queue = {submit() {}, onSubmittedWorkDone: () => fence.promise};
   const guard = installSteady({queue,lost:new Promise(() => {})}, () => {}, 8);
   for(let i=0;i<4;i++)queue.submit([]);
   assert.equal(guard.renderDrain(), undefined);
@@ -75,20 +71,9 @@ console.log('15 queue guard cases passed');
   const wait=guard.renderDrain();
   assert.ok(wait);
   assert.equal(guard.stats().steadyWaits,1);
-  assert.equal(guard.stats().prefixWaits,1);
-  assert.equal(fences.length,1);
-  fences[0].resolve();
+  fence.resolve();
   await wait;
-  assert.equal(guard.stats().completed,1);
-  for(let i=0;i<9;i++)queue.submit([]);
-  const hardWait=guard.renderDrain();
-  assert.equal(fences.length,3);
-  fences[2].resolve();
-  await hardWait;
-  assert.equal(guard.stats().completed,17);
-  fences[1].resolve();
-  await Promise.resolve();
-  assert.equal(guard.stats().completed,17);
+  assert.equal(guard.stats().completed,8);
 }
 
 // Exercise the real Wasm bridge with no renderer yields, as in the V30 stall.

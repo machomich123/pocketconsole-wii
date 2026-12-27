@@ -66,17 +66,6 @@ assert.equal(grandPrixLoad.device.pcPipelineCost().loadPauses,1);
 assert.deepEqual(pauses,[80]);
 ctx.Module.pcGrandPrixPacing=false;
 
-pauses.length=0;
-ctx.Module.pcBurstGuard=true;
-const guarded=makeFixture();
-guarded.device.pcGpuPressure=()=>({textures:129,bytes:8*1024*1024});
-await guarded.draw(1);
-await guarded.draw(2);
-assert.deepEqual(pauses,[32]);
-assert.equal(guarded.device.pcPipelineCost().allocationBreathers,1);
-ctx.Module.pcBurstGuard=false;
-console.log("PASS allocation pressure uses one task break without a GPU fence");
-
 // Long-interval history is bounded and reports deltas since the preceding submit.
 const createPresenter=vm.runInContext(fs.readFileSync(new URL("../../pc-presenter.js",import.meta.url),"utf8")+"\npcCreatePresenter",ctx);
 const cost={count:0,paceMs:0};

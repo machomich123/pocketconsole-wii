@@ -1356,22 +1356,15 @@ function pcInstallSwizzle(device){
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
  let nativeTail=Promise.resolve(),nativeRequests=0,nativeCompleted=0,nativeElapsedMs=0;
- let lastDrain={textures:0,bytes:0}, allocationBreak=null;
- function drain(){
+ let lastDrain={textures:0,bytes:0},drains=0;
+ async function drain(){
   if(!Module.pcBurstGuard||!device.pcGpuPressure)return;
-  if(allocationBreak)return allocationBreak;
   const current=device.pcGpuPressure();
   if(current.textures-lastDrain.textures<128&&current.bytes-lastDrain.bytes<8*1024*1024)return;
-  const start=performance.now();
-  // Pipeline creation already has an async boundary. Give iOS time to retire
-  // transient allocation work without inserting a GPU fence into an open pass.
-  allocationBreak=new Promise(resolve=>setTimeout(resolve,32)).then(()=>{
-   lastDrain=device.pcGpuPressure();
-   cost.allocationBreathers=(cost.allocationBreathers||0)+1;
-   cost.allocationBreatherMs=(cost.allocationBreatherMs||0)+Math.round(performance.now()-start);
-   allocationBreak=null;
-  });
-  return allocationBreak;
+  const n=++drains;log("allocation drain begin "+n+" textures="+(current.textures-lastDrain.textures));
+  // This is an existing asynchronous boundary; never suspend a synchronous texture call.
+  // Yield without introducing a fence dependency that can deadlock an open render pass.
+  await new Promise(r=>setTimeout(r,32));lastDrain=device.pcGpuPressure();log("allocation drain end "+n);
  }
  if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,compiledAtLastPace=0,paceTail=Promise.resolve(),paceCount=0;
@@ -2613,30 +2606,31 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     disable("lost " + info.reason);
   }, () => disable("device loss notification failed"));
 
-  let progress = null, prefixWaits = 0;
+  let trackBusy = false;
   queue.submit = function(...args) {
     const result = submit(...args);
     const s = ++submitted;
     maxAhead = Math.max(maxAhead, submitted - completed);
     acquired = false;
-    if (!progress && !lost) {
+    if (!trackBusy && !lost) {
+      trackBusy = true;
       try {
-        const signal = queue.onSubmittedWorkDone();
-        progress = {serial:s, signal};
-        signal.then(() => {
+        queue.onSubmittedWorkDone().then(() => {
           completed = Math.max(completed, s);
-          progress = null;
-        }, () => { progress = null; });
-      } catch {}
+          trackBusy = false;
+        }, () => { trackBusy = false; });
+      } catch {
+        trackBusy = false;
+      }
     }
     return result;
   };
 
-  function drain(minimum = booting ? Math.min(4,limit) : limit, checkpoint = null) {
+  function drain(minimum = booting ? Math.min(4,limit) : limit) {
     if (disabled || submitted - completed < minimum) return;
     if (acquired) { skipped++; return; }
     if (pending) return pending.promise;
-    const serial = checkpoint?.serial ?? submitted;
+    const serial = submitted;
     if(booting)bootWaits++;
     waits++;
     let release;
@@ -2653,7 +2647,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       if (frameProbe) Atomics.store(frameProbe, 13, 0);
     });
     try {
-      (checkpoint?.signal ?? queue.onSubmittedWorkDone()).then(() => {
+      queue.onSubmittedWorkDone().then(() => {
         completed = Math.max(completed, serial);
         if (frameProbe) Atomics.store(frameProbe, 14, completed);
         // Resume pacing only after real completion of the overdue fence.
@@ -2696,14 +2690,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     renderDrain() {
       if (booting || loading()) return drain();
       const ahead=submitted-completed;
-      if (ahead < limit) return;
-      // A fence already in flight can release an older prefix without waiting
-      // for newly queued work. At twice the budget, drain the full queue.
-      const prefix=progress && ahead<limit*2 && progress.serial>completed && progress.serial<submitted
-        ? progress : null;
-      const wait=drain(limit,prefix);
-      if(wait){steadyWaits++;if(prefix)prefixWaits++;}
-      return wait;
+      if (ahead>=limit) {const wait=drain();if(wait)steadyWaits++;return wait;}
     },
     afterWait() {
       checkpoints++;
@@ -2729,7 +2716,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       return new Promise(resolve => setTimeout(resolve, 16));
     },
     acquire() { acquired = true; },
-    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, backgroundFences, steadyWaits, prefixWaits, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
+    stats: () => ({bootWaits,firstDrawFrame,drawProbe:probe, submitted, completed, waits, maxAhead, lost, disabled, timeouts, skipped, checkpoints, waitDrains, taskYields, candidates, peakBatch, pauses, allocationYields, canvasSkips, preFences, byteBreaks, loadFences, loadBytes, largest, backgroundFences, steadyWaits, presentation:typeof pcPresenter==="undefined"?null:{...pcPresenter?.stats}, retirement:typeof pcRetire==="undefined"?null:pcRetire?.stats()})
   };
 }
 
