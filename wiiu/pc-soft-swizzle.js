@@ -358,6 +358,6 @@ function pcInstallSwizzle(device){
   return pass;
  }
  wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
- device.pcSwizzleDiag=()=>({shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits});
+ device.pcSwizzleDiag=()=>{let liveShaders=0,liveChars=0,objects=0,liveBuffers=0,liveBufferBytes=0;try{const j=typeof WebGPU!=="undefined"&&WebGPU?.Internals?.jsObjects;if(j)for(const k of Object.keys(j)){const o=j[k];if(o==null)continue;objects++;const info=modules.get(o);if(info){liveShaders++;liveChars+=info.desc.code.length||0;}if(o.constructor?.name==="GPUBuffer"&&typeof o.size==="number"){liveBuffers++;liveBufferBytes+=o.size;}}}catch{}return {shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits,liveShaders,liveChars,objects,liveBuffers,liveBufferBytes};};
  log("installed (native feature not requested)");
 }
