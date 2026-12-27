@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=224":useMobile?"./assets/pc-mk8-mobile.txt?v=224":"./assets/pc-mk8-lowmem.txt?v=224");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=225":useMobile?"./assets/pc-mk8-mobile.txt?v=225":"./assets/pc-mk8-lowmem.txt?v=225");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1195,7 +1195,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   const raceJit = smooth && !noJit && query.has("mem1792") && query.has("racejit");
   const gpPacing = raceJit && !query.has("nogpsteady");
   const gpFast = raceJit && query.has("gpfast");
-  const jitCaps = gpFast ? [60,6144,64] : raceJit ? [20,8192,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
+  const jitCaps = gpFast ? [60,6144,64] : raceJit ? [12,8192,128] : (smooth||preset==="safe") ? [12,768,128] : preset==="medium" ? [180,9216,4] : [150,7168,16];
   pcSmoothGate=smooth && !noJit && typeof SharedArrayBuffer==="function"
     ? new Int32Array(new SharedArrayBuffer(4)) : null;
   window.pcRequestRaceThreads=()=>module?._cemu_web_dump_threads?.();
