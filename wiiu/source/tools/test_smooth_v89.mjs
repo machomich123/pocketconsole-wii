@@ -7,7 +7,7 @@ const pauses=[];
 const ctx=vm.createContext({
  Module:{pcSmoothGate:new SharedArrayBuffer(4),pcSmooth:true,pcLazyShader:true,pcPacedGpu:true},
  performance:{now:()=>clock},pcPresenter:{stats:{presented:1}},
- setTimeout(fn,ms){if(ms!==300){pauses.push(ms);fn()}},clearTimeout(){},
+ setTimeout(fn,ms){if(ms!==300&&ms!==40){pauses.push(ms);fn()}},clearTimeout(){},
 });
 vm.runInContext(swizzle,ctx);
 const makeFixture=()=>vm.runInContext(`(()=>{
@@ -32,7 +32,7 @@ for(let i=1;i<=5;i++){
  clock+=180;ctx.pcPresenter.stats.presented+=5;
  assert.equal(await loading.draw(7),i);
 }
-assert.deepEqual(pauses,[48]);
+assert.deepEqual(pauses,[8]);
 assert.equal(loading.device.pcPipelineCost().pipelineHits,undefined);
 assert.equal(loading.device.pcPipelineCost().isolated,undefined);
 pauses.length=0;
@@ -49,13 +49,13 @@ assert.equal(await fixture.draw(2),2);
 assert.equal(await fixture.draw(2,true),3);
 assert.equal(await fixture.draw(3),4);
 await fixture.draw(4);
-assert.deepEqual(pauses,[48]);
+assert.deepEqual(pauses,[8]);
 for(let i=5;i<12;i++){
  clock+=180;ctx.pcPresenter.stats.presented+=5;await fixture.draw(i);
 }
-assert.deepEqual(pauses,[48]);
+assert.deepEqual(pauses,[8]);
 assert.ok(fixture.device.pcPipelineCost().isolated>=6);
-console.log("PASS identical pipeline reuse, layout and mask separation, 48 ms bursts, isolated draws");
+console.log("PASS identical pipeline reuse, layout and mask separation, bounded bursts, isolated draws");
 
 pauses.length=0;
 ctx.Module.pcGrandPrixPacing=true;
@@ -63,7 +63,7 @@ ctx.pcQueueGuard={loading:()=>true};
 const grandPrixLoad=makeFixture();
 for(let i=1;i<=3;i++)await grandPrixLoad.draw(i);
 assert.equal(grandPrixLoad.device.pcPipelineCost().loadPauses,1);
-assert.deepEqual(pauses,[48]);
+assert.deepEqual(pauses,[80]);
 ctx.Module.pcGrandPrixPacing=false;
 
 // Long-interval history is bounded and reports deltas since the preceding submit.

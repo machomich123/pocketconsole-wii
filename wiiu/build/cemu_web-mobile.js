@@ -365,6 +365,19 @@ function pcGpuTelemetry(device){
  const liveFormats=new Map(),liveShapes=new Map();
  const topLive=map=>Object.fromEntries([...map.entries()].filter(([,v])=>v[1]>0).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8));
  const memStats={pending:0,inFlight:0,peak:0,total:0,writes:0};
+ let uploadFencePending=false;
+ function retireUploads(){
+  if(stopped||uploadFencePending||!memStats.inFlight)return;
+  uploadFencePending=true;
+  const bytesCovered=memStats.inFlight;
+  const settled=()=>{
+   memStats.inFlight-=bytesCovered;
+   uploadFencePending=false;
+   retireUploads();
+  };
+  try{device.queue.onSubmittedWorkDone().then(settled,settled);}
+  catch{uploadFencePending=false;}
+ }
  const addUpload=n=>{if(!(n>0))return;memStats.pending+=n;memStats.total+=n;memStats.writes++;if(memStats.pending+memStats.inFlight>memStats.peak)memStats.peak=memStats.pending+memStats.inFlight;};
  {
   const qo=device.queue;
@@ -430,7 +443,7 @@ function pcGpuTelemetry(device){
  wrap(device,"createTexture",(resource,d)=>{const n=bytes(d);const k=String(d.format||"unknown");const z=d.size;const shape=[k,d.dimension||"2d",z.width??z[0],z.height??z[1]??1,z.depthOrArrayLayers??z[2]??1,d.mipLevelCount||1,d.usage].join(":");
   if(trace&&k==="rg11b10ufloat"&&(z.width??z[0])<=32&&(z.height??z[1])<=32){small.set(resource,{});textureUse.created++;if(textureStack===null){textureStack=String(new Error().stack||"").split("\n").filter(x=>x.includes("wasm-function")).slice(0,8).map(x=>x.match(/wasm-function\[\d+\](?::0x[0-9a-f]+)?/i)?.[0]).filter(Boolean);}}if(trace){shapes.set(shape,(shapes.get(shape)||0)+1);}const v=formats.get(k)||[0,0];v[0]++;v[1]+=n;formats.set(k,v);const lf=liveFormats.get(k)||[0,0];lf[0]++;lf[1]+=n;liveFormats.set(k,lf);const ls=liveShapes.get(shape)||[0,0];ls[0]++;ls[1]+=n;liveShapes.set(shape,ls);counters.texturesCreated++;counters.textureBytesEstimated+=n;let done=false;wrap(resource,"destroy",()=>{if(!done){done=true;counters.texturesDestroyed++;counters.textureBytesDestroyed+=n;lf[0]=Math.max(0,lf[0]-1);lf[1]=Math.max(0,lf[1]-n);ls[0]=Math.max(0,ls[0]-1);ls[1]=Math.max(0,ls[1]-n);const v=small.get(resource);if(v){textureUse.destroyed++;if(!v.copySource&&!v.copyDest&&!v.uploads&&!v.viewCalls)textureUse.destroyedNoUse++;if((v.copySource||v.copyDest)&&!v.uploads&&!v.viewCalls)textureUse.destroyedCopyOnly++;}}});wrap(resource,"createView",()=>{counters.viewsCreated++;track(resource,"viewCalls");});if(counters.texturesCreated%32===0)burst();},large("texture"));
  for(const name of ["createRenderPipeline","createRenderPipelineAsync","createComputePipeline","createComputePipelineAsync"])wrap(device,name,()=>{counters.pipelinesCreated++});
- wrap(device.queue,"submit",()=>{counters.submits++;if(marker)Atomics.store(marker,10,counters.submits);const moved=memStats.pending;memStats.pending=0;memStats.inFlight+=moved;device.queue.onSubmittedWorkDone().then(()=>{memStats.inFlight-=moved;},()=>{memStats.inFlight-=moved;});const now=performance.now();if(stopped||now-last<1000)return;last=now;
+ wrap(device.queue,"submit",()=>{counters.submits++;if(marker)Atomics.store(marker,10,counters.submits);memStats.inFlight+=memStats.pending;memStats.pending=0;retireUploads();const now=performance.now();if(stopped||now-last<1000)return;last=now;
   device.pcCheckSmooth?.();
   lastSnapshot=snapshot();
   if(device.pcPipelineCost)lastSnapshot.lazy=device.pcPipelineCost();
