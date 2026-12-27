@@ -157,7 +157,7 @@ function sampleFrameGap(){
 setInterval(()=>{freezeSample();tinySave();},1000);
 
 let perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:0};
-window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"215",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
+window.pcRunStart=()=>{resetFreeze();if(run){flush();older=prior;prior=run}try{if(prior)localStorage.setItem(PREV,JSON.stringify(prior))}catch{}const q=new URLSearchParams(location.search);base=performance.now();lastSample=0;lastEmergency=-Infinity;lastHistory=-Infinity;lastPulse=base;mainDelay=0;perf={n:0,sum:0,min:999,max:0,z:0,lt20:0,lt30:0,ge30:0,stalls:0,maxStallMs:0,raceCompiles:0,lastF:0,lastAt:base};run={schema:1,build:"216",started:new Date().toISOString(),config:Object.fromEntries(FLAGS.filter(k=>q.has(k)).map(k=>[k,q.get(k)])),device:profile(),events:[],inputs:[],firstFault:null,peaks:{},startup:[],history:{started:null,columns:historyColumns,recent:[],overview:[]},state:"running"};run.history.started=run.started;event("start","Play pressed",true)};
 window.pcRunEvent=(type,data,force=false)=>{
  const value=typeof data==="string"?safe(data):data;
  if(run&&type==="stage"&&typeof value==="string"&&/texture pace (begin|end)/.test(value)){checkpoint(value.includes("pace begin")?"texturePaceBegin":"texturePaceEnd",value);return;}
@@ -180,6 +180,11 @@ window.pcRunTiming=line=>{
  if(!run)return;
  const d=run.timing??={};
  let m;
+ if(line.startsWith("[WebGPU] ")||line.startsWith("[Cemu] ")){
+   const t=line.slice(line.indexOf("] ")+2);
+   const key=t.startsWith("ms/s:")?"renderer":t.startsWith("gpu thread waits")?"waits":t.startsWith("draw breakdown")?"drawBreakdown":t.startsWith("detail:")?"detail":t.startsWith("passes/s:")?"passes":/^passes buffer/.test(t)?"passesBuf":t.startsWith("passes closed")?"passesClosed":t.startsWith("fiber")?"fiber":t.startsWith("frame pace")?"pace":t.startsWith("cp ops")?"cp":/^guest thread busy/.test(t)?"guest":t.startsWith("readback forced")?"readback":null;
+   if(key){const raw=(d.raw??={});raw[key]=t.slice(0,320);}
+ }
  if((m=line.match(/jit focus: ([01])$/))){
    run.jit={...run.jit,focusMatched:m[1]==="1"};
  }else if((m=line.match(/jit gate: (\d+) (\d+) (\d+) (\d+)/))){
