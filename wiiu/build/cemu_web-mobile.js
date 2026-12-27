@@ -1144,17 +1144,110 @@ function pcInstallSwizzle(device){
  // Hold fewer native module references in the memory-constrained preset.
  const nativeCache=new Map(),limit=Module.pcCompactShaderCache?8:16;
  const hash=code=>{let h=2166136261;for(let i=0;i<code.length;i++)h=Math.imul(h^code.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,"0");};
+ // iOS WebContent runs next to a 1.61 GiB fixed Wasm memory. The lean shader cache keeps
+ // thousands of logical modules alive, so plain WGSL source text would cost 145+ MB of
+ // the 2 GB per-process limit. Keep retained source in LZ-compressed UTF-8 form and decode
+ // it only when a native module is created or a swizzle variant is rewritten.
+ const encoder=typeof TextEncoder==="function"?new TextEncoder():null;
+ const decoder=typeof TextDecoder==="function"?new TextDecoder():null;
+ const lzTable=new Int32Array(4096);
+ const codeCache=new Map();
+ let packSaved=0,packRaw=0;
+ function lzCompress(src){
+  const n=src.length;
+  if(n<64)return null;
+  const out=new Uint8Array(n+(n>>>7)+64);
+  let ip=0,op=0,anchor=0;
+  lzTable.fill(-1);
+  const read32=i=>src[i]|src[i+1]<<8|src[i+2]<<16|src[i+3]<<24;
+  const putVar=v=>{while(v>=255){out[op++]=255;v-=255;}out[op++]=v;};
+  while(ip+12<n){
+   const cur=read32(ip);
+   const h=(Math.imul(cur,2654435761)>>>20)&4095;
+   const p=lzTable[h];
+   lzTable[h]=ip;
+   if(p<0||ip-p>65535||read32(p)!==cur){ip++;continue;}
+   let len=4;
+   while(ip+len<n&&src[p+len]===src[ip+len]&&len<65540)len++;
+   const lit=ip-anchor,match=len-4;
+   const lc=lit<15?lit:15,mc=match<15?match:15;
+   const need=1+(lit>=15?1+((lit-15)/255|0):0)+lit+2+(match>=15?1+((match-15)/255|0):0);
+   if(op+need>out.length)return null;
+   out[op++]=(lc<<4)|mc;
+   if(lit>=15)putVar(lit-15);
+   for(let k=anchor;k<ip;k++)out[op++]=src[k];
+   const off=ip-p;out[op++]=off&255;out[op++]=off>>>8;
+   if(match>=15)putVar(match-15);
+   ip+=len;anchor=ip;
+   if(ip+12<n){const q=ip-2;const hq=(Math.imul(read32(q),2654435761)>>>20)&4095;lzTable[hq]=q;}
+  }
+  const lit=n-anchor;
+  const need=1+(lit>=15?1+((lit-15)/255|0):0)+lit;
+  if(op+need>out.length)return null;
+  const lc=lit<15?lit:15;
+  out[op++]=lc<<4;
+  if(lit>=15)putVar(lit-15);
+  for(let k=anchor;k<n;k++)out[op++]=src[k];
+  return out.slice(0,op);
+ }
+ function lzDecompress(packed,size){
+  const out=new Uint8Array(size);
+  let ip=0,op=0;
+  while(ip<packed.length){
+   const token=packed[ip++];
+   let lit=token>>>4;
+   if(lit===15){let v;do{v=packed[ip++];lit+=v;}while(v===255);}
+   for(let k=0;k<lit;k++)out[op++]=packed[ip++];
+   if(ip>=packed.length)break;
+   const off=packed[ip]|packed[ip+1]<<8;ip+=2;
+   let mlen=token&15;
+   if(mlen===15){let v;do{v=packed[ip++];mlen+=v;}while(v===255);}
+   mlen+=4;
+   const ref=op-off;
+   if(ref<0||op+mlen>size)return null;
+   for(let k=0;k<mlen;k++)out[op++]=out[ref+k];
+  }
+  return op===size?out:null;
+ }
+ function packCode(code){
+  if(!lean||!encoder||!decoder||typeof code!=="string"||code.length<64)return null;
+  try{
+   const bytes=encoder.encode(code);
+   const packed=lzCompress(bytes);
+   if(!packed||packed.length>=bytes.length)return null;
+   const test=lzDecompress(packed,bytes.length);
+   if(!test)return null;
+   for(let i=0;i<bytes.length;i++)if(test[i]!==bytes[i])return null;
+   packRaw+=bytes.length;packSaved+=bytes.length-packed.length;
+   return {packed,size:bytes.length};
+  }catch{return null;}
+ }
+ function sourceOf(info){
+  if(typeof info.desc.code==="string"&&info.desc.code.length)return info.desc.code;
+  if(!info.packed)return "";
+  let code=codeCache.get(info);
+  if(code===undefined){
+   try{const bytes=lzDecompress(info.packed,info.size);code=bytes&&decoder?decoder.decode(bytes):"";}catch{code="";}
+   if(codeCache.size>=4)codeCache.delete(codeCache.keys().next().value);
+   codeCache.set(info,code);
+  }
+  return code;
+ }
  function makeShader(desc){
+  const code=typeof desc.code==="string"?desc.code:"";
   const mod=lean?{}:shaderCreate(desc);
-  modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map(),hash:hash(desc.code)});
-  codeChars+=desc.code.length||0;
+  const packed=packCode(code);
+  const info={desc,keys:bindingKeys(code),variants:new Map(),hash:hash(code),codeLen:code.length};
+  if(packed){info.packed=packed.packed;info.size=packed.size;info.desc={...desc,code:""};}
+  modules.set(mod,info);
+  codeChars+=code.length;
   logicalCreated++;return mod;
  }
  function nativeModule(mod){
   if(!lean||!mod)return mod;
   const info=modules.get(mod);if(!info)return mod;
   if(nativeCache.has(mod)){nativeHits++;const v=nativeCache.get(mod);nativeCache.delete(mod);nativeCache.set(mod,v);return v;}
-  const v=shaderCreate(info.desc);nativeCreated++;
+  const v=shaderCreate(info.packed?{...info.desc,code:sourceOf(info)}:info.desc);nativeCreated++;
   nativeCache.set(mod,v);
   if(nativeCache.size>limit){nativeCache.delete(nativeCache.keys().next().value);nativeEvictions++;}
   return v;
@@ -1168,7 +1261,7 @@ function pcInstallSwizzle(device){
  function computeDesc(d){return lean?{...d,compute:{...d.compute,module:nativeModule(d.compute.module)}}:d;}
  function signature(d){
   const vs=modules.get(d.vertex?.module),fs=modules.get(d.fragment?.module);
-  return (vs?.hash||"unknown")+":"+(fs?.hash||"none")+" bytes="+(vs?.desc.code.length||0)+"/"+(fs?.desc.code.length||0);
+  return (vs?.hash||"unknown")+":"+(fs?.hash||"none")+" bytes="+(vs?.codeLen||0)+"/"+(fs?.codeLen||0);
  }
  wrap(device,"createShaderModule",function(orig,[desc]){return makeShader(desc);});
  for(const n of ["createComputePipeline","createComputePipelineAsync"])wrap(device,n,function(orig,[d]){return orig.call(this,computeDesc(d));});
@@ -1345,12 +1438,13 @@ function pcInstallSwizzle(device){
   if(info.variants.has(key))return info.variants.get(key);
   // Persist the exact WGSL variant used by this pipeline, never Metal binaries.
   const store=typeof pcShaderStore==="undefined"?null:pcShaderStore;
-  const input=store && info.desc.code.length<200000 ? new TextEncoder().encode("swizzle1:"+key+"\\n"+info.desc.code):null;
+  const base=sourceOf(info);
+  const input=store && info.codeLen<200000 ? new TextEncoder().encode("swizzle1:"+key+"\\n"+base):null;
   const reuse=input && store.find(input,3);
-  const code=reuse?new TextDecoder().decode(reuse):pcRewriteSwizzle(info.desc.code,map);
+  const code=reuse?new TextDecoder().decode(reuse):pcRewriteSwizzle(base,map);
   if(reuse)cost.variantHits=(cost.variantHits||0)+1;
-  if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
-  if(code===info.desc.code)return mod;
+  if(!reuse && input && code!==base && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
+  if(code===base)return mod;
   const variant=makeShader({...info.desc,code});
   variantChars+=code.length;variantCount++;
   if(info.variants.size>=8)info.variants.delete(info.variants.keys().next().value);
@@ -1391,7 +1485,7 @@ function pcInstallSwizzle(device){
   return pass;
  }
  wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
- device.pcSwizzleDiag=()=>{let liveShaders=0,liveChars=0,objects=0,liveBuffers=0,liveBufferBytes=0;try{const j=typeof WebGPU!=="undefined"&&WebGPU?.Internals?.jsObjects;if(j)for(const k of Object.keys(j)){const o=j[k];if(o==null)continue;objects++;const info=modules.get(o);if(info){liveShaders++;liveChars+=info.desc.code.length||0;}if(o.constructor?.name==="GPUBuffer"&&typeof o.size==="number"){liveBuffers++;liveBufferBytes+=o.size;}}}catch{}return {shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits,liveShaders,liveChars,objects,liveBuffers,liveBufferBytes};};
+ device.pcSwizzleDiag=()=>{let liveShaders=0,liveChars=0,objects=0,liveBuffers=0,liveBufferBytes=0;try{const j=typeof WebGPU!=="undefined"&&WebGPU?.Internals?.jsObjects;if(j)for(const k of Object.keys(j)){const o=j[k];if(o==null)continue;objects++;const info=modules.get(o);if(info){liveShaders++;liveChars+=info.desc.code.length||0;}if(o.constructor?.name==="GPUBuffer"&&typeof o.size==="number"){liveBuffers++;liveBufferBytes+=o.size;}}}catch{}return {shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits, liveShaders,liveChars,objects,liveBuffers,liveBufferBytes,packRaw,packSaved};};
  log("installed (native feature not requested)");
 }
 
