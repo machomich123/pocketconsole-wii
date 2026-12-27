@@ -161,11 +161,6 @@ EM_JS(void, wgr_flush_pass_cmds, (WGPURenderPassEncoder passPtr, const uint32* p
 	}
 });
 
-EM_JS(uint32, wgr_op_count, (uint32 k), {
-	var h = self._wgrOpHist;
-	return h && k < 16 ? h[k] : 0;
-});
-
 // GLSL -> WGSL with naga (loaded lazily per worker). Returns malloc'ed string, *isError set on failure
 EM_JS(char*, wgr_naga_translate, (const char* src, int len, int stage, int* isError), {
 	if (!self.cemuNaga) {
@@ -1441,12 +1436,7 @@ class WebGPURenderer final : public Renderer
 		if (m_passCmdCount > 0)
 		{
 			if (m_pass)
-			{
-				double tf = WgrNow();
 				wgr_flush_pass_cmds(m_pass, m_passCmdBuf, m_passCmdCount);
-				m_tFlush += WgrNow() - tf;
-				m_nFlush++;
-			}
 			m_passCmdCount = 0;
 		}
 	}
@@ -3069,11 +3059,6 @@ fn sampleTex(uv: vec2f) -> vec3f {
 			g_webCPIdleMs = g_webCPSemWaitMs = g_webCPFlipWaitMs = g_webCPWaitRegMemMs = 0;
 			printf("[WebGPU] draw breakdown ms/s: sync %.0f getPipeline %.0f bindGroups %.0f vertex+draw %.0f | bg cache hits %u misses %u | uniforms reused %u uploaded %u | state calls skipped %u\n", m_tSync, m_tGetPipe, m_tBind, m_tVtx, m_bgHits, m_bgMisses, m_uniformReused, m_uniformUploaded, m_stateSkipped);
 			printf("[WebGPU] detail: indices %.0f ms, uniforms %.0f ms (cmp %.1f MB copy %.1f MB flush %.1f MB)\n", m_tIdx, m_tUni, m_uniformCmpBytes / 1e6, m_uniformCopyBytes / 1e6, m_uniformFlushBytes / 1e6);
-			{
-				uint32 d[16];
-				for (int k = 0; k < 16; k++) { uint32 c = wgr_op_count(k); d[k] = (uint32)(c - m_opPrev[k]); m_opPrev[k] = c; }
-				printf("[WebGPU] flush: vertexloop %.0f ms, flush %.0f ms in %llu calls | ops/s: pipe %u bg %u vb %u ib %u vp %u sc %u stencil %u blend %u drawIdx %u draw %u\n", m_tVb, m_tFlush, (unsigned long long)m_nFlush, d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10]);
-			}
 			if (s_wgrProf)
 			{
 				extern std::atomic<uint32> g_webFibersLive, g_webFibersPeak, g_webFibersCreated;
@@ -3090,7 +3075,6 @@ fn sampleTex(uv: vec2f) -> vec3f {
 			m_bgHits = m_bgMisses = m_uniformReused = m_uniformUploaded = m_stateSkipped = 0;
 			m_tBegin = m_tDraw = m_tPipeline = m_tShader = m_tYield = 0;
 			m_tSync = m_tGetPipe = m_tBind = m_tVtx = 0;
-			m_tFlush = m_tVb = 0; m_nFlush = 0;
 			m_newPipelines = m_newShaders = 0;
 			m_uploadBytes = 0;
 			m_reportDraws = 0;
@@ -3873,9 +3857,6 @@ fn sampleTex(uv: vec2f) -> vec3f {
 	// profiling (ms per second, printed from SwapBuffers)
 	double m_tShader = 0, m_tPipeline = 0, m_tDraw = 0, m_tBegin = 0, m_tYield = 0, m_tLastReport = 0;
 	double m_tSync = 0, m_tGetPipe = 0, m_tBind = 0, m_tVtx = 0;
-	double m_tFlush = 0, m_tVb = 0;
-	uint64 m_nFlush = 0;
-	double m_opPrev[16]{};
 	uint32 m_newPipelines = 0, m_newShaders = 0, m_reportDraws = 0;
 	bool m_rtStatsEnabled = getenv("CEMU_WEB_RTSTATS") != nullptr;
 	bool m_xfbActive = false;
@@ -6305,7 +6286,6 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 			bgPS = m_emptyBG;
 		}
 		PSSetBindGroup(1, bgPS, dynPS.count, dynPS.offset);
-		double tVb0 = WgrNow();
 		for (size_t s = 0; slots && s < slots->size(); s++)
 		{
 			SlotInfo& si = (*slots)[s];
@@ -6457,14 +6437,31 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 				uint32 n = si.srcStride ? std::max<uint32>(1, (size + si.srcStride - 1) / si.srcStride) : 1;
 				n = std::min<uint32>(n, VERTEX_RING_SIZE / 2 / std::max<uint32>(si.dstStride, 4));
 				bytes = std::max<uint32>(n * si.dstStride, 4);
-				m_uploadBuffer.assign(bytes, 0);
-				for (uint32 v = 0; v < n; v++)
+				bool plainRepack = si.srcStride == si.dstStride && si.dstStride != 0;
+				if (plainRepack)
 					for (auto& ra : si.repack)
-					{
-						uint32 so = v * si.srcStride + ra.srcOffset;
-						uint32 len = std::min<uint32>(ra.size, so < size ? size - so : 0);
-						memcpy(m_uploadBuffer.data() + v * si.dstStride + ra.dstOffset, src + so, len);
-					}
+						if (ra.dstOffset != ra.srcOffset) { plainRepack = false; break; }
+				if (plainRepack)
+				{
+					// attribute offsets and strides already match: one memcpy instead of per-vertex copies
+					m_uploadBuffer.resize(bytes);
+					uint32 cp = std::min<uint32>(bytes, size);
+					if (cp)
+						memcpy(m_uploadBuffer.data(), src, cp);
+					if (cp < bytes)
+						memset(m_uploadBuffer.data() + cp, 0, bytes - cp);
+				}
+				else
+				{
+					m_uploadBuffer.assign(bytes, 0);
+					for (uint32 v = 0; v < n; v++)
+						for (auto& ra : si.repack)
+						{
+							uint32 so = v * si.srcStride + ra.srcOffset;
+							uint32 len = std::min<uint32>(ra.size, so < size ? size - so : 0);
+							memcpy(m_uploadBuffer.data() + v * si.dstStride + ra.dstOffset, src + so, len);
+						}
+				}
 			}
 			}
 			if (bytes > VERTEX_RING_SIZE)
@@ -6488,7 +6485,6 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 			m_vertexMirror.Write(off, m_uploadBuffer.data(), bytes, VERTEX_RING_SIZE);
 			PSSetVertexBuffer(s, m_vertexRing, off, bytes);
 		}
-		m_tVb += WgrNow() - tVb0;
 		// viewport / scissor clamped to the attachment size
 		Vector2i rtSize((sint32)m_passW, (sint32)m_passH);
 		if (isXfb)
