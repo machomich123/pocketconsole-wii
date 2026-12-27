@@ -131,3 +131,25 @@ assert.equal(window.p99Ms,170);
 assert.equal(window.phaseCounts[25],8);
 assert.equal(window.done,true);
 console.log("PASS race marker isolates exactly 512 intervals and preserves the 64-frame phase");
+
+
+let animationCallback;
+ctx.requestAnimationFrame=fn=>{animationCallback=fn;return 1};
+ctx.cancelAnimationFrame=()=>{animationCallback=null};
+const sameTarget={};
+const pacedCanvas={...canvas,getCurrentTexture:()=>sameTarget};
+const pacedPresenter=createPresenter(device,{paceCanvas:true});
+pacedPresenter.configure(pacedCanvas,{});
+pacedPresenter.acquire(pacedCanvas,1);
+pacedPresenter.release(1);
+assert.equal(pacedPresenter.browserTurn(),undefined);
+clock+=17;
+pacedPresenter.acquire(pacedCanvas,2);
+pacedPresenter.release(2);
+const turn=pacedPresenter.browserTurn();
+await turn;
+assert.equal(pacedPresenter.intervals().canvas.browserTurns,1);
+assert.equal(pacedPresenter.intervals().canvas.browserTimeouts,1);
+assert.equal(pacedPresenter.browserTurn(),undefined);
+assert.equal(animationCallback,null);
+console.log("PASS repeated swap texture requests one bounded browser turn");

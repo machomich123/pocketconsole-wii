@@ -1,6 +1,6 @@
 // Keep the render target valid across JSPI suspension. Cemu releases the
 // frame handle in SwapBuffers after submitting the final rendering commands.
-function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
+function pcCreatePresenter(device, {maxFps=0,probe=null,paceCanvas=false}={}) {
   const shared = probe ? new Int32Array(probe) : null;
   const contexts = new WeakMap(), frames = new Map();
   const stats = { acquired:0, presented:0, resized:0, stale:0, errors:0, displayed:0, displaySkipped:0 };
@@ -9,6 +9,24 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   let previous=0, count=0, stalls=0, worst=0;
   const canvasBins=new Uint32Array(bins.length);
   let canvasCount=0, canvasStalls=0, canvasWorst=0, coalesced=0;
+  let needsBrowserTurn=false, lastBrowserTurn=-Infinity, browserTurns=0, browserTimeouts=0;
+  function browserTurn() {
+    if (!needsBrowserTurn || typeof requestAnimationFrame !== "function") return;
+    needsBrowserTurn=false;
+    lastBrowserTurn=performance.now();
+    browserTurns++;
+    return new Promise(resolve => {
+      const frame=requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      const timer=setTimeout(() => {
+        browserTimeouts++;
+        cancelAnimationFrame(frame);
+        resolve();
+      }, 8);
+    });
+  }
   function addGap(histogram, gap) {
     histogram[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
   }
@@ -51,7 +69,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   function intervals(){
     return {count,...percentiles(bins,count),stalls,maxStallMs:worst,
       canvas:{count:canvasCount,...percentiles(canvasBins,canvasCount),
-        stalls100:canvasStalls,maxGapMs:canvasWorst,coalesced},period64:phaseSummary(),raceCheck:raceSummary(),
+        stalls100:canvasStalls,maxGapMs:canvasWorst,coalesced,browserTurns,browserTimeouts},period64:phaseSummary(),raceCheck:raceSummary(),
       slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
@@ -78,6 +96,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
     const frame = frames.get(ptr);
     if (!frame) return;
     frames.delete(ptr);
+    needsBrowserTurn=false;
     const {ctx,state,tex} = frame;
     if (!state.current || state.tex !== tex || ctx.canvas.width !== tex.width ||
         ctx.canvas.height !== tex.height) { stats.stale++; return; }
@@ -97,6 +116,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
         // A new texture is a canvas update opportunity, not compositor feedback.
         if (state.lastTarget === target) {
           coalesced++;
+          needsBrowserTurn=paceCanvas && now-state.lastCanvasAt>=12 && now-lastBrowserTurn>=16;
         } else {
           if (state.lastCanvasAt !== undefined) {
             const gap = Math.round(now - state.lastCanvasAt);
@@ -165,5 +185,5 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
     if (state) state.current = false;
     contexts.delete(ctx);
   }
-  return {configure,acquire,release,close,stats,intervals,addWait,lastFrameAt:()=>previous};
+  return {configure,acquire,release,close,stats,intervals,addWait,browserTurn,lastFrameAt:()=>previous};
 }

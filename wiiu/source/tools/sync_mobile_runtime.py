@@ -25,6 +25,7 @@ SHIM_FILES = [
 ]
 
 ALL_WORKER_FLAGS = [
+    ("pcCanvasPace", "!!Module.pcCanvasPace"),
     ("pcSmoothGate", "Module[\"pcSmoothGate\"]||null"),
     ("pcGrandPrixPacing", "!!Module[\"pcGrandPrixPacing\"]"),
     ("pcShaderTitle", "Module[\"pcShaderTitle\"]||null"),
@@ -273,7 +274,9 @@ def main():
         if (vsync && typeof requestAnimationFrame === "function") {
           await new Promise(resolve => requestAnimationFrame(resolve));
         } else {
-          await Promise.resolve();
+          const browserTurn = pcPresenter?.browserTurn();
+          if (browserTurn) await browserTurn;
+          else await Promise.resolve();
         }
         const end = performance.now();
         pcPresenter?.addWait(queueDone - start, end - queueDone);
@@ -282,6 +285,10 @@ def main():
         if (ya.n >= 200) { (typeof Module !== "undefined" && Module.print || console.log)("[Cemu] yieldstats: calls " + ya.n + " queueMsAvg " + (ya.q/ya.n).toFixed(2) + " browserMsAvg " + (ya.b/ya.n).toFixed(2)); ya.n=0; ya.q=0; ya.b=0; }
       });
     }"""
+    helper_start = s.find("function pcRenderYield(vsync) {")
+    if helper_start >= 0:
+        helper_end = s.index("function __asyncjs__wgr_yield()", helper_start)
+        s = s[:helper_start] + yield_helper + "\n" + s[helper_end:]
     for name, vsync in (("wgr_yield", "false"), ("wgr_yield_vsync", "true")):
         pattern = rf'function __asyncjs__{name}\(\)\{{return Asyncify\.handleAsync\(async\(\)=>\{{[^\n]*?\}}\)\}}(?=__asyncjs__{name}\.sig)'
         replacement = f"function __asyncjs__{name}(){{return pcRenderYield({vsync})}}"
@@ -294,10 +301,11 @@ def main():
 
     s = re.sub(
         r'pcPresenter=pcCreatePresenter\(device(?:,\{maxFps:[^}]+\})?\);',
-        'pcPresenter=pcCreatePresenter(device,{maxFps:Module["pcPresent30"]?30:0,probe:Module.pcFrameProbe});',
+        'pcPresenter=pcCreatePresenter(device,{maxFps:Module["pcPresent30"]?30:0,probe:Module.pcFrameProbe,paceCanvas:!!Module.pcCanvasPace});',
         s,
     )
 
+    assert s.count('function pcRenderYield(vsync) {') == 1 and 'paceCanvas:!!Module.pcCanvasPace' in s
     mjs_path.write_text(s, encoding="utf-8")
     # Syntax-check the resulting JS with node --check!
     subprocess.run(["node", "--check", str(mjs_path)], check=True)
