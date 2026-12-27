@@ -173,6 +173,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
       if (booting || loading()) return drain();
       const ahead=submitted-completed;
       if (ahead>=4) {const wait=drain();if(wait)steadyWaits++;return wait;}
+      if (!pending && ahead>=1 && drain(1)) backgroundFences++;
     },
     afterWait() {
       checkpoints++;
