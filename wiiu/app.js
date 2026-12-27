@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=242":useMobile?"./assets/pc-mk8-mobile.txt?v=242":"./assets/pc-mk8-lowmem.txt?v=242");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=243":useMobile?"./assets/pc-mk8-mobile.txt?v=243":"./assets/pc-mk8-lowmem.txt?v=243");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1327,9 +1327,22 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRecord?.("Game entry dispatched");
 }
 
+function pcReleaseRuntime() {
+  const m = window.cemu;
+  try { m?.PThread?.terminateAllThreads?.(); } catch {}
+  try { m?.pcTexPool?.destroyAll?.(); } catch {}
+  try { if (audio) audio.module = null; } catch {}
+  try { window.cemu = null; } catch {}
+  try { window.Module = null; } catch {}
+  try { window.pcPresenter = null; } catch {}
+  try { window.pcQueueGuard = null; } catch {}
+}
+window.addEventListener("pagehide", pcReleaseRuntime);
+
 function pcFinishStop() {
   window.pcRunStop?.();
-  location.reload();
+  pcReleaseRuntime();
+  setTimeout(() => location.reload(), 60);
 }
 function stopEmulator() {
   if (!running) return;
