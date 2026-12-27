@@ -287,7 +287,11 @@ def main():
             channel.port2.postMessage(0);
           });
         }
-        pcPresenter?.addWait(queueDone - start, performance.now() - queueDone);
+        const end = performance.now();
+        pcPresenter?.addWait(queueDone - start, end - queueDone);
+        const ya = globalThis.pcYieldAcc ??= {n:0,q:0,b:0};
+        ya.n++; ya.q += queueDone - start; ya.b += end - queueDone;
+        if (ya.n >= 200) { (typeof Module !== "undefined" && Module.print || console.log)("[Cemu] yieldstats: calls " + ya.n + " queueMsAvg " + (ya.q/ya.n).toFixed(2) + " browserMsAvg " + (ya.b/ya.n).toFixed(2)); ya.n=0; ya.q=0; ya.b=0; }
       });
     }"""
     for name, vsync in (("wgr_yield", "false"), ("wgr_yield_vsync", "true")):
