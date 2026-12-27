@@ -243,15 +243,22 @@ function pcInstallSwizzle(device){
  const paced=!!Module["pcPacedGpu"];
  const serial=!!Module.pcSerialCompile;
  let nativeTail=Promise.resolve(),nativeRequests=0,nativeCompleted=0,nativeElapsedMs=0;
- let lastDrain={textures:0,bytes:0},drains=0;
- async function drain(){
+ let lastDrain={textures:0,bytes:0}, allocationBreak=null;
+ function drain(){
   if(!Module.pcBurstGuard||!device.pcGpuPressure)return;
+  if(allocationBreak)return allocationBreak;
   const current=device.pcGpuPressure();
   if(current.textures-lastDrain.textures<128&&current.bytes-lastDrain.bytes<8*1024*1024)return;
-  const n=++drains;log("allocation drain begin "+n+" textures="+(current.textures-lastDrain.textures));
-  // This is an existing asynchronous boundary; never suspend a synchronous texture call.
-  // Yield without introducing a fence dependency that can deadlock an open render pass.
-  await new Promise(r=>setTimeout(r,32));lastDrain=device.pcGpuPressure();log("allocation drain end "+n);
+  const start=performance.now();
+  // Pipeline creation already has an async boundary. Give iOS time to retire
+  // transient allocation work without inserting a GPU fence into an open pass.
+  allocationBreak=new Promise(resolve=>setTimeout(resolve,32)).then(()=>{
+   lastDrain=device.pcGpuPressure();
+   cost.allocationBreathers=(cost.allocationBreathers||0)+1;
+   cost.allocationBreatherMs=(cost.allocationBreatherMs||0)+Math.round(performance.now()-start);
+   allocationBreak=null;
+  });
+  return allocationBreak;
  }
  if(serial)log("serial native async pipeline compilation enabled");
  let windowAt=paced?performance.now():0,windowCount=0,compiledAtLastPace=0,paceTail=Promise.resolve(),paceCount=0;
