@@ -2662,19 +2662,7 @@ var ENVIRONMENT_IS_WEB=!!globalThis.window;var ENVIRONMENT_IS_WORKER=!!globalThi
         if (vsync && typeof requestAnimationFrame === "function") {
           await new Promise(resolve => requestAnimationFrame(resolve));
         } else {
-          await new Promise(resolve => {
-            const shared = pcRenderYield.channel ??= new MessageChannel();
-            const channel = shared.port1.onmessage ? new MessageChannel() : shared;
-            channel.port1.onmessage = () => {
-              channel.port1.onmessage = null;
-              if (channel !== shared) {
-                channel.port1.close();
-                channel.port2.close();
-              }
-              resolve();
-            };
-            channel.port2.postMessage(0);
-          });
+          await Promise.resolve();
         }
         const yEnd = performance.now();
         pcPresenter?.addWait(queueDone - start, yEnd - queueDone);
