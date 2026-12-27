@@ -81,6 +81,8 @@ const summary=presenter.intervals();
 assert.equal(summary.slow.length,12);
 assert.deepEqual([...summary.slow.at(-1)],[16,125,3,48,0,0,0,null,null,null]);
 assert.equal(summary.stalls,0);
+assert.equal(summary.recent.avgFps,8);
+assert.equal(summary.recent.stalls100,15);
 console.log("PASS slow frame history synchronized with pipeline counts and pacing");
 
 const capped=createPresenter(device,{maxFps:30});

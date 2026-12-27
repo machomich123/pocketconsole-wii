@@ -148,6 +148,17 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   let previous=0, count=0, stalls=0, worst=0;
   const canvasBins=new Uint32Array(bins.length);
   let canvasCount=0, canvasStalls=0, canvasWorst=0, coalesced=0;
+  const recentSubmissions=new Uint32Array(512), recentCanvas=new Uint32Array(512);
+  function recentSummary(history, total) {
+    const length=Math.min(history.length,total);
+    if(!length)return null;
+    const samples=history.slice(0,length).sort();
+    let elapsed=0,stalls100=0;
+    for(const gap of samples){elapsed+=gap;if(gap>=100)stalls100++;}
+    return {count:length,avgFps:elapsed?Math.round(length*10000/elapsed)/10:null,
+      p95:samples[Math.ceil(length*.95)-1],p99:samples[Math.ceil(length*.99)-1],
+      stalls100,maxGapMs:samples[length-1]};
+  }
   function addGap(histogram, gap) {
     histogram[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
   }
@@ -188,9 +199,9 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   }
   let lastLazy=0,lastPace=0;
   function intervals(){
-    return {count,...percentiles(bins,count),stalls,maxStallMs:worst,
+    return {count,...percentiles(bins,count),stalls,maxStallMs:worst,recent:recentSummary(recentSubmissions,count),
       canvas:{count:canvasCount,...percentiles(canvasBins,canvasCount),
-        stalls100:canvasStalls,maxGapMs:canvasWorst,coalesced},period64:phaseSummary(),raceCheck:raceSummary(),
+        stalls100:canvasStalls,maxGapMs:canvasWorst,coalesced,recent:recentSummary(recentCanvas,canvasCount)},period64:phaseSummary(),raceCheck:raceSummary(),
       slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
@@ -240,7 +251,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
           if (state.lastCanvasAt !== undefined) {
             const gap = Math.round(now - state.lastCanvasAt);
             addGap(canvasBins, gap);
-            canvasCount++;
+            recentCanvas[canvasCount++ % recentCanvas.length]=gap;
             canvasWorst = Math.max(canvasWorst, gap);
             if (gap >= 100) canvasStalls++;
           }
@@ -277,7 +288,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
           }
         }
         addGap(bins,gap);
-        count++;
+        recentSubmissions[count++ % recentSubmissions.length]=gap;
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){
           const cost=device.pcPipelineCost?.();

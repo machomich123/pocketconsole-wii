@@ -275,13 +275,17 @@ def main():
         } else {
           await Promise.resolve();
         }
-        const end = performance.now();
-        pcPresenter?.addWait(queueDone - start, end - queueDone);
+        const yEnd = performance.now();
+        pcPresenter?.addWait(queueDone - start, yEnd - queueDone);
         const ya = globalThis.pcYieldAcc ??= {n:0,q:0,b:0};
-        ya.n++; ya.q += queueDone - start; ya.b += end - queueDone;
+        ya.n++; ya.q += queueDone - start; ya.b += yEnd - queueDone;
         if (ya.n >= 200) { (typeof Module !== "undefined" && Module.print || console.log)("[Cemu] yieldstats: calls " + ya.n + " queueMsAvg " + (ya.q/ya.n).toFixed(2) + " browserMsAvg " + (ya.b/ya.n).toFixed(2)); ya.n=0; ya.q=0; ya.b=0; }
       });
     }"""
+    helper_start = s.find("function pcRenderYield(vsync) {")
+    if helper_start >= 0:
+        helper_end = s.index("function __asyncjs__wgr_yield()", helper_start)
+        s = s[:helper_start] + yield_helper + "\n" + s[helper_end:]
     for name, vsync in (("wgr_yield", "false"), ("wgr_yield_vsync", "true")):
         pattern = rf'function __asyncjs__{name}\(\)\{{return Asyncify\.handleAsync\(async\(\)=>\{{[^\n]*?\}}\)\}}(?=__asyncjs__{name}\.sig)'
         replacement = f"function __asyncjs__{name}(){{return pcRenderYield({vsync})}}"
