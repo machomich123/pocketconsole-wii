@@ -423,9 +423,9 @@ function pcInstallSwizzle(device){
   const rawSetPipeline=pass.setPipeline,rawSetBindGroup=pass.setBindGroup;
   const rawDraw=pass.draw,rawDrawIndexed=pass.drawIndexed,rawDrawIndirect=pass.drawIndirect,rawDrawIndexedIndirect=pass.drawIndexedIndirect;
   let current=null,active=null,dirty=true;
-  const bgMap=new Array(8),bgKey=new Array(8);
+  const bgKey=new Array(8);
   pass.setPipeline=function(p){current=p;dirty=true;const m=pipelines.get(p);if(m&&m.defer)return;active=p;return rawSetPipeline.call(pass,p);};
-  pass.setBindGroup=function(g,bg){if(g<8){bgMap[g]=bg;bgKey[g]=groups.get(bg);}dirty=true;if(arguments.length<=2)return rawSetBindGroup.call(pass,g,bg);return rawSetBindGroup.apply(pass,arguments);};
+  pass.setBindGroup=function(g,bg){if(g<8){const key=groups.get(bg);if(key!==bgKey[g]){bgKey[g]=key;dirty=true;}}if(arguments.length<=2)return rawSetBindGroup.call(pass,g,bg);return rawSetBindGroup.apply(pass,arguments);};
   function before(){
    if(!dirty||!current)return;dirty=false;
    const meta=pipelines.get(current);if(!meta)return;

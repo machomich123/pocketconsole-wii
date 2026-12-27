@@ -7,6 +7,21 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   // Fixed-size histogram of submission intervals. GPU completion is sampled separately.
   const bins=new Uint32Array(1101);
   let previous=0, count=0, stalls=0, worst=0;
+  const canvasBins=new Uint32Array(bins.length);
+  let canvasCount=0, canvasStalls=0, canvasWorst=0, coalesced=0;
+  function addGap(histogram, gap) {
+    histogram[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
+  }
+  function percentiles(histogram, samples) {
+    let n=0,p95=null,p99=null;
+    for(let i=0;samples && i<histogram.length;i++){
+      n+=histogram[i];
+      const ms=i<=1000?i:1000+(i-1000)*100;
+      if(n>=samples*.95 && p95===null)p95=ms;
+      if(n>=samples*.99){p99=ms;break;}
+    }
+    return {p95,p99};
+  }
   const slow=[];
   const phaseCounts=new Uint32Array(64);
   let phaseSamples=0;
@@ -34,14 +49,9 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   }
   let lastLazy=0,lastPace=0;
   function intervals(){
-    let n=0,p95=null,p99=null;
-    for(let i=0;count && i<bins.length;i++){
-      n+=bins[i];
-      const ms=i<=1000?i:1000+(i-1000)*100;
-      if(n>=count*.95 && p95===null)p95=ms;
-      if(n>=count*.99){p99=ms;break;}
-    }
-    return {count,p95,p99,stalls,maxStallMs:worst,period64:phaseSummary(),raceCheck:raceSummary(),
+    return {count,...percentiles(bins,count),stalls,maxStallMs:worst,
+      canvas:{count:canvasCount,...percentiles(canvasBins,canvasCount),
+        stalls100:canvasStalls,maxGapMs:canvasWorst,coalesced},period64:phaseSummary(),raceCheck:raceSummary(),
       slowColumns:"presented gapMs lazyDelta paceMs queueMs browserMs canvasMs gpuCallsMs longestCallMs longestCall",slow:slow.slice()};
   }
   function configure(ctx, cfg) {
@@ -83,6 +93,21 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
         device.queue.submit([enc.finish()]);
         if (maxFps) state.nextDisplay = now + 1000 / maxFps;
         stats.displayed++;
+        // Repeated copies into the same swap texture can collapse into one update.
+        // A new texture is a canvas update opportunity, not compositor feedback.
+        if (state.lastTarget === target) {
+          coalesced++;
+        } else {
+          if (state.lastCanvasAt !== undefined) {
+            const gap = Math.round(now - state.lastCanvasAt);
+            addGap(canvasBins, gap);
+            canvasCount++;
+            canvasWorst = Math.max(canvasWorst, gap);
+            if (gap >= 100) canvasStalls++;
+          }
+          state.lastCanvasAt = now;
+          state.lastTarget = target;
+        }
       } else {
         stats.displaySkipped++;
       }
@@ -112,7 +137,7 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
             raceCheck.p99Ms=raceCheck.gaps[Math.ceil(raceTarget*.99)-1];
           }
         }
-        bins[gap<=1000?gap:Math.min(1100,1000+Math.ceil((gap-1000)/100))]++;
+        addGap(bins,gap);
         count++;
         if(gap>=250){stalls++;worst=Math.max(worst,gap);}
         if(gap>=100){

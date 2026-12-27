@@ -108,10 +108,14 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     acquired = false;
     if (!trackBusy && !lost) {
       trackBusy = true;
-      queue.onSubmittedWorkDone().then(() => {
-        if (s > completed) completed = s;
+      try {
+        queue.onSubmittedWorkDone().then(() => {
+          completed = Math.max(completed, s);
+          trackBusy = false;
+        }, () => { trackBusy = false; });
+      } catch {
         trackBusy = false;
-      }, () => { trackBusy = false; });
+      }
     }
     return result;
   };
@@ -138,8 +142,8 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     });
     try {
       queue.onSubmittedWorkDone().then(() => {
-        completed = serial;
-        if (frameProbe) Atomics.store(frameProbe, 14, serial);
+        completed = Math.max(completed, serial);
+        if (frameProbe) Atomics.store(frameProbe, 14, completed);
         // Resume pacing only after real completion of the overdue fence.
         if (!lost) disabled = false;
         release();
@@ -180,7 +184,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     renderDrain() {
       if (booting || loading()) return drain();
       const ahead=submitted-completed;
-      if (ahead>=4) {const wait=drain();if(wait)steadyWaits++;return wait;}
+      if (ahead>=limit) {const wait=drain();if(wait)steadyWaits++;return wait;}
     },
     afterWait() {
       checkpoints++;
