@@ -100,11 +100,19 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     disable("lost " + info.reason);
   }, () => disable("device loss notification failed"));
 
+  let trackBusy = false;
   queue.submit = function(...args) {
     const result = submit(...args);
-    submitted++;
+    const s = ++submitted;
     maxAhead = Math.max(maxAhead, submitted - completed);
     acquired = false;
+    if (!trackBusy && !lost) {
+      trackBusy = true;
+      queue.onSubmittedWorkDone().then(() => {
+        if (s > completed) completed = s;
+        trackBusy = false;
+      }, () => { trackBusy = false; });
+    }
     return result;
   };
 
