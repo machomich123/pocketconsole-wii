@@ -2718,14 +2718,12 @@ var ENVIRONMENT_IS_WEB=!!globalThis.window;var ENVIRONMENT_IS_WORKER=!!globalThi
         if (vsync && typeof requestAnimationFrame === "function") {
           await new Promise(resolve => requestAnimationFrame(resolve));
         } else {
-          const browserTurn = pcPresenter?.browserTurn();
-          if (browserTurn) await browserTurn;
-          else await Promise.resolve();
+          await Promise.resolve();
         }
-        const end = performance.now();
-        pcPresenter?.addWait(queueDone - start, end - queueDone);
+        const yEnd = performance.now();
+        pcPresenter?.addWait(queueDone - start, yEnd - queueDone);
         const ya = globalThis.pcYieldAcc ??= {n:0,q:0,b:0};
-        ya.n++; ya.q += queueDone - start; ya.b += end - queueDone;
+        ya.n++; ya.q += queueDone - start; ya.b += yEnd - queueDone;
         if (ya.n >= 200) { (typeof Module !== "undefined" && Module.print || console.log)("[Cemu] yieldstats: calls " + ya.n + " queueMsAvg " + (ya.q/ya.n).toFixed(2) + " browserMsAvg " + (ya.b/ya.n).toFixed(2)); ya.n=0; ya.q=0; ya.b=0; }
       });
     }
