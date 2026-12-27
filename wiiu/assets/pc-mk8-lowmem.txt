@@ -39,3 +39,11 @@ height = 480
 formats = 0x816,0x019
 overwriteWidth = 427
 overwriteHeight = 240
+
+[TextureRedefine]
+width = 1280
+height = 720
+formats = 0x41A,0x431
+tileModesExcluded = 0x001
+overwriteWidth = 640
+overwriteHeight = 360
