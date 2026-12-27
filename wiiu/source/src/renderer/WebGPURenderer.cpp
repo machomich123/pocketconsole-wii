@@ -161,10 +161,9 @@ EM_JS(void, wgr_flush_pass_cmds, (WGPURenderPassEncoder passPtr, const uint32* p
 	}
 });
 
-EM_JS(void, wgr_read_ops, (uint32* out), {
+EM_JS(uint32, wgr_op_count, (uint32 k), {
 	var h = self._wgrOpHist;
-	if (!h) return;
-	for (var k = 0; k < 16; k++) HEAPU32[(out >> 2) + k] = h[k];
+	return h && k < 16 ? h[k] : 0;
 });
 
 // GLSL -> WGSL with naga (loaded lazily per worker). Returns malloc'ed string, *isError set on failure
@@ -3071,10 +3070,8 @@ fn sampleTex(uv: vec2f) -> vec3f {
 			printf("[WebGPU] draw breakdown ms/s: sync %.0f getPipeline %.0f bindGroups %.0f vertex+draw %.0f | bg cache hits %u misses %u | uniforms reused %u uploaded %u | state calls skipped %u\n", m_tSync, m_tGetPipe, m_tBind, m_tVtx, m_bgHits, m_bgMisses, m_uniformReused, m_uniformUploaded, m_stateSkipped);
 			printf("[WebGPU] detail: indices %.0f ms, uniforms %.0f ms (cmp %.1f MB copy %.1f MB flush %.1f MB)\n", m_tIdx, m_tUni, m_uniformCmpBytes / 1e6, m_uniformCopyBytes / 1e6, m_uniformFlushBytes / 1e6);
 			{
-				uint32 oh[16]{};
-				wgr_read_ops(oh);
 				uint32 d[16];
-				for (int k = 0; k < 16; k++) { d[k] = (uint32)(oh[k] - m_opPrev[k]); m_opPrev[k] = oh[k]; }
+				for (int k = 0; k < 16; k++) { uint32 c = wgr_op_count(k); d[k] = (uint32)(c - m_opPrev[k]); m_opPrev[k] = c; }
 				printf("[WebGPU] flush: vertexloop %.0f ms, flush %.0f ms in %llu calls | ops/s: pipe %u bg %u vb %u ib %u vp %u sc %u stencil %u blend %u drawIdx %u draw %u\n", m_tVb, m_tFlush, (unsigned long long)m_nFlush, d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10]);
 			}
 			if (s_wgrProf)
@@ -6330,14 +6327,14 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 			{
 				// interleave several guest buffers into one slot
 				struct Src { const uint8* p; uint32 size; const MergedSrc* m; };
-				Src srcs[16]; uint32 nSrcs = 0;
+				std::vector<Src> srcs;
 				uint32 n = UINT32_MAX;
 				for (auto& m : si.merged)
 				{
 					MPTR a = regs[mmSQ_VTX_ATTRIBUTE_BLOCK_START + m.bufferIndex * 7 + 0];
 					uint32 sz = regs[mmSQ_VTX_ATTRIBUTE_BLOCK_START + m.bufferIndex * 7 + 1] + 1;
 					const uint8* p = GuestRangeValid(a, sz) ? (const uint8*)memory_getPointerFromPhysicalOffset(a) : nullptr;
-					if (nSrcs < 16) srcs[nSrcs++] = {p, p ? sz : 0, &m};
+					srcs.push_back({p, p ? sz : 0, &m});
 					if (m.srcStride)
 						n = std::min<uint32>(n, (p ? sz : 0) / m.srcStride);
 				}
@@ -6346,9 +6343,8 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 				n = std::min<uint32>(n, VERTEX_RING_SIZE / 2 / std::max<uint32>(si.dstStride, 4));
 				bytes = std::max<uint32>(n * si.dstStride, 4);
 				m_uploadBuffer.assign(bytes, 0);
-				for (uint32 si2 = 0; si2 < nSrcs; si2++)
+				for (auto& sr : srcs)
 				{
-					Src& sr = srcs[si2];
 					if (!sr.p)
 						continue;
 					for (uint32 v = 0; v < n; v++)
