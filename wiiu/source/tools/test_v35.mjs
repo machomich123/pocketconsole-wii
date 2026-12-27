@@ -6,7 +6,7 @@ const runtime=read('build/cemu_web-mobile.js');
 const get=(f,name)=>{
   const src=read(f);
   assert.ok(runtime.includes(src.trim()));
-  return vm.runInNewContext(src+'\n'+name,{setTimeout,clearTimeout});
+  return vm.runInNewContext(src+'\n'+name,{setTimeout,clearTimeout,performance});
 };
 const make=get('pc-retirement-queue.js','pcCreateRetirementQueue');
 for(const mode of ['timeout','reject','throw','success']){
@@ -51,5 +51,16 @@ p.release(2);assert.equal(p.stats.stale,1);
 assert.notEqual(p.acquire(ctx,3),tex);
 p.close(ctx);p.release(3);
 assert.equal(copies,1);
+const surface = create(device);
+surface.configure(ctx,{format:'bgra8unorm',usage:16});
+ctx.getCurrentTexture=()=>current;
+for(let i=0;i<5;i++){
+  if(i!==1) current={valid:true};
+  surface.acquire(ctx,i);
+  surface.release(i);
+}
+assert.equal(surface.intervals().count,4);
+assert.equal(surface.intervals().canvas.count,3);
+assert.equal(surface.intervals().canvas.coalesced,1);
 console.log('PASS V35 presentation, expiry, resize, repeated release, late and missing fences');
 

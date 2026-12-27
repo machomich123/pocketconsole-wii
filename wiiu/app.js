@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=250":useMobile?"./assets/pc-mk8-mobile.txt?v=250":"./assets/pc-mk8-lowmem.txt?v=250");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=251":useMobile?"./assets/pc-mk8-mobile.txt?v=251":"./assets/pc-mk8-lowmem.txt?v=251");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
@@ -1201,7 +1201,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   window.pcRequestRaceThreads=()=>module?._cemu_web_dump_threads?.();
   window.pcFrameProbe=preset==="safe" && typeof SharedArrayBuffer==="function" ? new SharedArrayBuffer(60) : null;
   window.pcFreezeShared=query.has("freezeinspect")&&typeof SharedArrayBuffer==="function"?new SharedArrayBuffer(64):null;
-  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:gpPacing,raceCheck:query.has("racecheck"),detailedCoreProfile,reusePipelines:preset==="safe",isolatedPace:preset==="safe",shaderModuleCache:16,serialCompile,fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
+  window.pcRunConfig?.({pool:window.pcPoolSize??null,compact:!!window.pcCompactMemory,staged:!!window.pcStagedMemory,fixed:!!window.pcFixedMemory,jit:!noJit,jitCaps,preset,loadPace:gpPacing,raceCheck:query.has("racecheck"),detailedCoreProfile,reusePipelines:smooth||preset==="safe",isolatedPace:smooth||preset==="safe",shaderModuleCache:16,serialCompile,fastYield:!query.has("nofastyield"),gatePipelines:noJit?null:gatePipelines,asyncCompile:!!settings.asyncCompile&&!query.has("gpucompat"),controllerType:activeSlots[0].type,drawdoneSync:!query.has("nodrawsync")&&(!!settings.drawdoneSync||query.has("drawdonesync")||query.has("raceprofile"))});
   const ctrlListEnv = query.get("controller") === "pro"
     ? "pro,none,none,none"
     : activeSlots.map((s) => s.type || "none").join(",");
@@ -1224,8 +1224,8 @@ async function startEmulator(path, gameUrl, info = {}) {
     pcSoftSwizzle: query.has("softswizzle"),
     pcLowMem: query.has("lowmem"),
     pcLazyShader: query.has("lazyshader"),
-    pcReusePipelines: preset==="safe",
-    pcIsolatedPace: preset==="safe",
+    pcReusePipelines: smooth||preset==="safe",
+    pcIsolatedPace: smooth||preset==="safe",
     pcPacedGpu: query.has("pacedgpu"),
     pcSmooth: smooth,
     pcSmoothGate: pcSmoothGate?.buffer||null,

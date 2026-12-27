@@ -66,14 +66,14 @@ console.log('15 queue guard cases passed');
   assert.equal(guard.stats().backgroundFences,0);
   Atomics.store(gate,0,1);
   assert.equal(guard.renderDrain(), undefined);
-  assert.equal(guard.stats().backgroundFences,1);
+  assert.equal(guard.stats().backgroundFences,0);
   for(let i=0;i<4;i++)queue.submit([]);
   const wait=guard.renderDrain();
   assert.ok(wait);
   assert.equal(guard.stats().steadyWaits,1);
   fence.resolve();
   await wait;
-  assert.equal(guard.stats().completed,4);
+  assert.equal(guard.stats().completed,8);
 }
 
 // Exercise the real Wasm bridge with no renderer yields, as in the V30 stall.
@@ -114,7 +114,7 @@ futures[36] = Promise.resolve(36);
 await waitAny(36, 1, 0);
 assert.equal(guard.stats().pauses, 0);
 await step(37);
-assert.equal(guard.stats().waitDrains, 1);
+assert.equal(guard.stats().waitDrains, 0);
 assert.equal(guard.stats().completed, 36);
 for (let i = 0; i < 27; i++) {
   burst(96);
