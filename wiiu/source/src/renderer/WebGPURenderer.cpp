@@ -5228,6 +5228,13 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 	WGPUBuffer m_zeroVB = nullptr;
 	uint32 m_vertexRingPos = 0;
 	static constexpr uint32 VERTEX_RING_SIZE = 4 * 1024 * 1024;
+	// Cache of packed vertex blocks by content inside the current vertex ring generation.
+	// Repeated draws with identical packed vertices reuse the earlier ring offset: no copy,
+	// no mirror write and no new setVertexBuffer when the slot already points there.
+	struct VertexCacheEntry { uint64 hash; uint32 off; uint32 bytes; };
+	static constexpr uint32 VCACHE_SLOTS = 64;
+	VertexCacheEntry m_vcache[VCACHE_SLOTS]{};
+	uint32 m_vcacheHits = 0, m_vcacheMiss = 0;
 
 	WGPURenderPipeline GetPipeline(LatteFetchShader* fetchShader, LatteDecompilerShader* vs, LatteDecompilerShader* ps, WebGPUShader* wvs, WebGPUShader* wps, WGPUPrimitiveTopology topology, WGPUIndexFormat stripFormat, std::vector<SlotInfo>*& slots, bool rects, uint32 depthMaskVS, uint32 depthMaskPS, bool gsQuads = false)
 	{
@@ -6467,6 +6474,21 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 			if (bytes > VERTEX_RING_SIZE)
 				continue;
 			uint32 off = AlignUp(m_vertexRingPos, 4);
+			// content hash (FNV-1a 64) of the packed vertex block
+			uint64 vh = 0xcbf29ce484222325ull;
+			{
+				const uint8* vp = m_uploadBuffer.data();
+				for (uint32 vi = 0; vi < bytes; vi++) { vh ^= vp[vi]; vh *= 0x100000001b3ull; }
+				if (!vh) vh = 1;
+			}
+			VertexCacheEntry& vce = m_vcache[(uint32)((vh ^ (vh >> 32)) & (VCACHE_SLOTS - 1))];
+			if (vce.hash == vh && vce.bytes == bytes)
+			{
+				m_vcacheHits++;
+				PSSetVertexBuffer(s, m_vertexRing, vce.off, bytes);
+				continue;
+			}
+			m_vcacheMiss++;
 			if (off + bytes > VERTEX_RING_SIZE)
 			{
 				EndPass();
@@ -6478,10 +6500,12 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 					PSSetBindGroup(0, bgVS, dynVS.count, dynVS.offset);
 				PSSetBindGroup(1, bgPS, dynPS.count, dynPS.offset);
 				m_vertexRingPos = 0;
+				memset(m_vcache, 0, sizeof(m_vcache)); // ring reused from 0: old offsets are stale
 				s = (size_t)-1; // ring wrapped: restart binding all slots in the new pass
 				continue;
 			}
 			m_vertexRingPos = off + bytes;
+			vce.hash = vh; vce.off = off; vce.bytes = bytes;
 			m_vertexMirror.Write(off, m_uploadBuffer.data(), bytes, VERTEX_RING_SIZE);
 			PSSetVertexBuffer(s, m_vertexRing, off, bytes);
 		}
