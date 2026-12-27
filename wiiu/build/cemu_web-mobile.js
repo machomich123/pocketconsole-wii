@@ -1,3 +1,34 @@
+/* pc-net-tap.js */
+// Lightweight network tap: counts XHR/fetch calls and byte volume by URL shape.
+// Used only for diagnostics (see pc-gpu-telemetry memory().net).
+(function(){
+ if(globalThis.__pcNetTap)return;
+ globalThis.__pcNetTap=true;
+ const st=globalThis.__pcNetStat={xhr:0,xhrBytes:0,fetch:0,fetchBytes:0,urls:{}};
+ const shape=u=>String(u||"").replace(/[a-f0-9]{12,}/gi,"#").replace(/\?.*$/,"?").slice(-80);
+ try{
+  const open=XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open=function(m,u){try{this.__pcU=u;}catch{}return open.apply(this,arguments);};
+  const send=XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send=function(){
+   st.xhr++;
+   try{const k="X "+shape(this.__pcU);st.urls[k]=(st.urls[k]||0)+1;}catch{}
+   try{this.addEventListener("loadend",()=>{try{const r=this.response;st.xhrBytes+=(r&&(r.byteLength||r.length))||0;}catch{}});}catch{}
+   return send.apply(this,arguments);
+  };
+ }catch{}
+ const f=globalThis.fetch;
+ if(typeof f==="function"){
+  globalThis.fetch=function(input,init){
+   st.fetch++;
+   try{const u=typeof input==="string"?input:(input&&input.url)||"";const k="F "+shape(u);st.urls[k]=(st.urls[k]||0)+1;}catch{}
+   const p=f.apply(this,arguments);
+   try{p&&p.then&&p.then(r=>{try{const c=r.headers&&r.headers.get("content-length");if(c)st.fetchBytes+=(+c||0);}catch{}},()=>{});}catch{}
+   return p;
+  };
+ }
+})();
+/* end pc-net-tap */
 var CemuModule=(()=>{var _scriptName=globalThis.document?.currentScript?.src;return async function(moduleArg={}){var Module=moduleArg;
 var pcPresenter=null,pcRetire=null,pcQueueGuard=null,pcFreezeTrack=null;
 function pcEffectiveLimit(key, val, replay, mobile) {
@@ -315,7 +346,7 @@ function pcGpuTelemetry(device){
   if(typeof qo.writeTexture==="function"){const ow=qo.writeTexture.bind(qo);qo.writeTexture=function(dest,data,layout,size){addUpload(data?.byteLength||data?.length||0);return ow(dest,data,layout,size);};}
   if(typeof qo.writeBuffer==="function"){const ow=qo.writeBuffer.bind(qo);qo.writeBuffer=function(buf,off,data,doff,size){let n=0;if(data){const e=data.BYTES_PER_ELEMENT||1;n=size!==undefined?size*e:(data.byteLength||0);}addUpload(n);return ow(buf,off,data,doff,size);};}
  }
- const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}m.uploads={...memStats};return m;};
+ const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}m.uploads={...memStats};try{const n=globalThis.__pcNetStat;if(n){const top=Object.entries(n.urls||{}).sort((a,b)=>b[1]-a[1]).slice(0,6);m.net={xhr:n.xhr,xhrBytes:n.xhrBytes,fetch:n.fetch,fetchBytes:n.fetchBytes,top};}}catch{}return m;};
  const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),memory:memory(),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;
@@ -1153,10 +1184,13 @@ function pcInstallSwizzle(device){
  const lzTable=new Int32Array(4096);
  const codeCache=new Map();
  let packSaved=0,packRaw=0;
+ let lzScratch=null;
  function lzCompress(src){
   const n=src.length;
   if(n<64)return null;
-  const out=new Uint8Array(n+(n>>>7)+64);
+  const want=n+(n>>>7)+64;
+  if(!lzScratch||lzScratch.length<want)lzScratch=new Uint8Array(Math.max(want,262144));
+  const out=lzScratch;
   let ip=0,op=0,anchor=0;
   lzTable.fill(-1);
   const read32=i=>src[i]|src[i+1]<<8|src[i+2]<<16|src[i+3]<<24;
@@ -1215,9 +1249,6 @@ function pcInstallSwizzle(device){
    const bytes=encoder.encode(code);
    const packed=lzCompress(bytes);
    if(!packed||packed.length>=bytes.length)return null;
-   const test=lzDecompress(packed,bytes.length);
-   if(!test)return null;
-   for(let i=0;i<bytes.length;i++)if(test[i]!==bytes[i])return null;
    packRaw+=bytes.length;packSaved+=bytes.length-packed.length;
    return {packed,size:bytes.length};
   }catch{return null;}

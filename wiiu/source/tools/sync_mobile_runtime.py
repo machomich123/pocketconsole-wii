@@ -86,6 +86,15 @@ def main():
     mjs_path = wiiu / "build" / "cemu_web-mobile.js"
     s = mjs_path.read_text(encoding="utf-8")
 
+    # 0. Prepend the network tap so it covers every worker context.
+    tap = (wiiu / "pc-net-tap.js").read_text(encoding="utf-8").strip()
+    tap_open = "/* pc-net-tap.js */" + "\n"
+    tap_close = "/* end pc-net-tap */" + "\n"
+    if s.startswith(tap_open):
+        end_i = s.find(tap_close)
+        if end_i >= 0: s = s[end_i + len(tap_close):]
+    s = tap_open + tap + "\n" + tap_close + s
+
     # 1. Replace everything between `var Module=moduleArg;` and `var ENVIRONMENT_IS_WEB=` with canonical shims!
     start_marker = "var Module=moduleArg;"
     end_marker = "var ENVIRONMENT_IS_WEB="

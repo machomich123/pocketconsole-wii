@@ -10,7 +10,7 @@ function pcGpuTelemetry(device){
   if(typeof qo.writeTexture==="function"){const ow=qo.writeTexture.bind(qo);qo.writeTexture=function(dest,data,layout,size){addUpload(data?.byteLength||data?.length||0);return ow(dest,data,layout,size);};}
   if(typeof qo.writeBuffer==="function"){const ow=qo.writeBuffer.bind(qo);qo.writeBuffer=function(buf,off,data,doff,size){let n=0;if(data){const e=data.BYTES_PER_ELEMENT||1;n=size!==undefined?size*e:(data.byteLength||0);}addUpload(n);return ow(buf,off,data,doff,size);};}
  }
- const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}m.uploads={...memStats};return m;};
+ const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}m.uploads={...memStats};try{const n=globalThis.__pcNetStat;if(n){const top=Object.entries(n.urls||{}).sort((a,b)=>b[1]-a[1]).slice(0,6);m.net={xhr:n.xhr,xhrBytes:n.xhrBytes,fetch:n.fetch,fetchBytes:n.fetchBytes,top};}}catch{}return m;};
  const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),memory:memory(),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;

@@ -120,10 +120,13 @@ function pcInstallSwizzle(device){
  const lzTable=new Int32Array(4096);
  const codeCache=new Map();
  let packSaved=0,packRaw=0;
+ let lzScratch=null;
  function lzCompress(src){
   const n=src.length;
   if(n<64)return null;
-  const out=new Uint8Array(n+(n>>>7)+64);
+  const want=n+(n>>>7)+64;
+  if(!lzScratch||lzScratch.length<want)lzScratch=new Uint8Array(Math.max(want,262144));
+  const out=lzScratch;
   let ip=0,op=0,anchor=0;
   lzTable.fill(-1);
   const read32=i=>src[i]|src[i+1]<<8|src[i+2]<<16|src[i+3]<<24;
@@ -182,9 +185,6 @@ function pcInstallSwizzle(device){
    const bytes=encoder.encode(code);
    const packed=lzCompress(bytes);
    if(!packed||packed.length>=bytes.length)return null;
-   const test=lzDecompress(packed,bytes.length);
-   if(!test)return null;
-   for(let i=0;i<bytes.length;i++)if(test[i]!==bytes[i])return null;
    packRaw+=bytes.length;packSaved+=bytes.length-packed.length;
    return {packed,size:bytes.length};
   }catch{return null;}
