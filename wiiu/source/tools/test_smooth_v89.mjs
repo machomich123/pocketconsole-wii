@@ -85,6 +85,22 @@ assert.equal(summary.recent.avgFps,8);
 assert.equal(summary.recent.stalls100,15);
 console.log("PASS slow frame history synchronized with pipeline counts and pacing");
 
+const rollingPresenter=createPresenter(device);
+rollingPresenter.configure(canvas,{});
+rollingPresenter.acquire(canvas,1);
+rollingPresenter.release(1);
+clock+=2700;
+for(let i=0;i<490;i++){
+ rollingPresenter.acquire(canvas,1);
+ rollingPresenter.release(1);
+ clock+=17;
+}
+assert.equal(rollingPresenter.intervals().recent.stalls100,0);
+assert.equal(rollingPresenter.intervals().recent.p99,17);
+assert.ok(rollingPresenter.intervals().recent.windowMs>=8000);
+assert.equal(rollingPresenter.intervals().canvas.recent.stalls100,0);
+console.log("PASS rolling eight-second pacing excludes the earlier startup stall");
+
 const capped=createPresenter(device,{maxFps:30});
 capped.configure(canvas,{});
 for(let i=0;i<12;i++){

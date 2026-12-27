@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-const read=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8');
+const read=name=>readFileSync(new URL('../../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const src=read('pc-race-transfer.js');
 assert.ok(read('build/cemu_web-mobile.js').includes(src.trim()));
 const events=[], reports=[];

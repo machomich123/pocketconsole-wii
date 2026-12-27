@@ -1,7 +1,7 @@
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
-const read=f=>readFileSync(new URL('../../'+f,import.meta.url),'utf8');
+const read=f=>readFileSync(new URL('../../'+f,import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const runtime=read('build/cemu_web-mobile.js');
 const load=(file,name)=>{
  const s=read(file);

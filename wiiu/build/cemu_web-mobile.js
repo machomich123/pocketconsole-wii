@@ -150,12 +150,18 @@ function pcCreatePresenter(device, {maxFps=0,probe=null}={}) {
   let canvasCount=0, canvasStalls=0, canvasWorst=0, coalesced=0;
   const recentSubmissions=new Uint32Array(512), recentCanvas=new Uint32Array(512);
   function recentSummary(history, total) {
-    const length=Math.min(history.length,total);
-    if(!length)return null;
-    const samples=history.slice(0,length).sort();
+    const capacity=Math.min(history.length,total);
+    if(!capacity)return null;
+    const recent=[];
     let elapsed=0,stalls100=0;
-    for(const gap of samples){elapsed+=gap;if(gap>=100)stalls100++;}
-    return {count:length,avgFps:elapsed?Math.round(length*10000/elapsed)/10:null,
+    for(let i=0;i<capacity && elapsed<8000;i++){
+      const gap=history[(total-1-i)%history.length];
+      recent.push(gap);
+      elapsed+=gap;
+      if(gap>=100)stalls100++;
+    }
+    const samples=recent.sort((a,b)=>a-b), length=samples.length;
+    return {count:length,windowMs:elapsed,avgFps:elapsed?Math.round(length*10000/elapsed)/10:null,
       p95:samples[Math.ceil(length*.95)-1],p99:samples[Math.ceil(length*.99)-1],
       stalls100,maxGapMs:samples[length-1]};
   }
