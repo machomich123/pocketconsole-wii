@@ -738,7 +738,7 @@ function handleOutput(line) {
     if(/\[PCGPU\]/.test(line))return;
   }
   if((!window.pcFirstDraw||/fatal|error|abort|device lost/i.test(line))&&/\[Cemu\]|\[CemuLog\]|\[DBG\]|\[MemMapper\]|\[WebGPU\]|fatal|error|abort/i.test(line))window.pcRecord?.("Core: "+String(line).slice(0,150));
-  if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
+  if (line.startsWith("[Cemu] frames/s") || line.startsWith("[Cemu] jit funcs") || line.startsWith("[WebGPU] ms/s") || line.startsWith("[WebGPU] readback forced") || line.startsWith("[WebGPU] gpu thread") || line.startsWith("[WebGPU] cp ops") || line.startsWith("[WebGPU] detail") || line.startsWith("[WebGPU] flush:") || line.startsWith("[WebGPU] passes") || line.startsWith("[WebGPU] draw breakdown") || line.startsWith("[WebGPU] streamout draws") || line.startsWith("[Cemu] fiber") || line.startsWith("[Cemu] guest thread") || line.startsWith("[Cemu] guest HLE") || line.startsWith("[Cemu] FPS:") || line.startsWith("[wasmjit]")) {
     const s = (window.cemuStatLines = window.cemuStatLines || []);
     s.push(Math.round(performance.now() / 1000) + " " + line);
     if (s.length > 2000) s.splice(0, s.length - 2000);
@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=229":useMobile?"./assets/pc-mk8-mobile.txt?v=229":"./assets/pc-mk8-lowmem.txt?v=229");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=230":useMobile?"./assets/pc-mk8-mobile.txt?v=230":"./assets/pc-mk8-lowmem.txt?v=230");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
