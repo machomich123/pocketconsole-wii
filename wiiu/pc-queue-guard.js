@@ -170,8 +170,7 @@ function pcInstallQueueGuard(device, emit = () => {}, limit = 8, timeoutMs = 750
     drain,
     loading,
     renderDrain() {
-      if (!steadyGate) return (booting || loading()) ? drain() : undefined;
-      if (!Atomics.load(steadyGate,0) || booting || loading()) return drain();
+      return (booting || loading()) ? drain() : undefined;
       const ahead=submitted-completed;
       if (ahead>=limit) {const wait=drain();if(wait)steadyWaits++;return wait;}
       if (!pending && drain(Math.max(1,Math.floor(limit/2)))) backgroundFences++;
