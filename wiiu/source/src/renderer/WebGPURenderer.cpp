@@ -4836,6 +4836,8 @@ struct P { count: u32, baseInstance: u32, baseVertex: u32, stride: u32, texelOff
 			s_deadTexBytesSinceFlush >= 16ull * 1024 * 1024 || s_deadViewsSinceFlush >= 1024) [[unlikely]]
 		{
 			FlushPassCmds(); // flush any buffered setBindGroup commands before releasing cached bind groups
+			// A new bind group can reuse a released handle while this render pass is still open.
+			m_ps.bg[0] = m_ps.bg[1] = nullptr;
 			for (auto& s : m_bgCacheSlots)
 			{
 				if (s.bg)
