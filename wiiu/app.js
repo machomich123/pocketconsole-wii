@@ -715,7 +715,7 @@ const pcGpuErrors=new Set();
 function handleOutput(line) {
   if(/^\s+(?:thread [0-9a-f]{8} |core[0-2] running:|alarm callback:|sleep deadline:|bt:|wait-site:|jit focus:)/i.test(line)&&window.pcRaceThreads?.(line))return;
   if (typeof line==="string" && (line.startsWith("[Cemu]") || line.startsWith("[WebGPU]"))) {
-    if(pcSmoothGate && line.startsWith("[Cemu] jit gate: 2 ")){Atomics.store(pcSmoothGate,0,1);if(!window.pcSkipExp){window.pcSkipExp=true;setTimeout(()=>{try{const f=module&&(module._cemu_web_debug_skip_draws||module.cemu_web_debug_skip_draws);if(f){f(0,599);window.pcRunEvent?.("stage","EXP skip draws 0..599");}}catch(e){}},45000);}}
+    if(pcSmoothGate && line.startsWith("[Cemu] jit gate: 2 "))Atomics.store(pcSmoothGate,0,1);
     window.pcRunTiming?.(line);
     if(line.startsWith("[Cemu] jit budget:")||line.startsWith("[Cemu] jit gate:")||line.startsWith("[Cemu] jit focus:")) return;
   }
@@ -1137,7 +1137,7 @@ async function startEmulator(path, gameUrl, info = {}) {
   if(!query.has("noprofile")&&/^(?:000500001010ec00|000500001010ed00|000500001010eb00)$/i.test(String(info.titleId||""))){
     const useUltra=query.has("ultralow");
     const useMobile=query.has("mobileprofile");
-    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=226":useMobile?"./assets/pc-mk8-mobile.txt?v=226":"./assets/pc-mk8-lowmem.txt?v=226");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
+    const pack=await fetch(useUltra?"./assets/pc-mk8-ultralow.txt?v=227":useMobile?"./assets/pc-mk8-mobile.txt?v=227":"./assets/pc-mk8-lowmem.txt?v=227");if(!pack.ok)throw Error("Mobile graphics profile unavailable");
     const path="graphicPacks/PocketConsoleMobile/rules.txt";
     await writeOpfsText("cemu/"+path,await pack.text());
     gfxEnv=[...gfxEnv.split("\n").filter(l=>l&&!l.startsWith(path)),path].join("\n");
