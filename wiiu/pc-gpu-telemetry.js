@@ -3,7 +3,8 @@ function pcGpuTelemetry(device){
  let last=performance.now(), pending=false, stopped=false, lastSnapshot=null, fenceStart=0;
  const liveFormats=new Map(),liveShapes=new Map();
  const topLive=map=>Object.fromEntries([...map.entries()].filter(([,v])=>v[1]>0).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8));
- const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
+ const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}return m;};
+ const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),memory:memory(),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;
  function gpuFault(kind,message){

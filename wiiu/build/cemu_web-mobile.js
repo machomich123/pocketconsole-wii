@@ -308,7 +308,8 @@ function pcGpuTelemetry(device){
  let last=performance.now(), pending=false, stopped=false, lastSnapshot=null, fenceStart=0;
  const liveFormats=new Map(),liveShapes=new Map();
  const topLive=map=>Object.fromEntries([...map.entries()].filter(([,v])=>v[1]>0).sort((a,b)=>b[1][1]-a[1][1]).slice(0,8));
- const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
+ const memory=()=>{const m={};try{for(const key of ["Transfer","Swizzle","MipDrop"]){const f=device["pc"+key+"Diag"];if(typeof f==="function")m[key[0].toLowerCase()+key.slice(1)]=f();}}catch{}return m;};
+ const snapshot=()=>({...counters,liveFormats:topLive(liveFormats),liveShapes:topLive(liveShapes),memory:memory(),queueGuard:typeof pcQueueGuard!=="undefined"&&pcQueueGuard?pcQueueGuard.stats():null,fencePending:pending,fencePendingMs:pending?Math.round(performance.now()-fenceStart):0});
  const emit=(kind,profile)=>{try{Module["print"]?.("[PCPROFILE] "+JSON.stringify({kind,profile}));}catch{}};
  const marker=Module.pcFrameProbe?new Int32Array(Module.pcFrameProbe):null;
  function gpuFault(kind,message){
@@ -1090,6 +1091,7 @@ function pcInstallSwizzle(device){
  }
  const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
  let variants=0,rewrites=0,lastReport=0;
+ let codeChars=0,variantChars=0,variantCount=0,pipelineCount=0;
  const log=()=>{};
  function wrap(obj,name,fn){const orig=obj[name];if(typeof orig!=="function")return;Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){return fn.call(this,orig,args)}});}
  function tagTexture(tex){
@@ -1138,6 +1140,7 @@ function pcInstallSwizzle(device){
  function makeShader(desc){
   const mod=lean?{}:shaderCreate(desc);
   modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map(),hash:hash(desc.code)});
+  codeChars+=desc.code.length||0;
   logicalCreated++;return mod;
  }
  function nativeModule(mod){
@@ -1226,7 +1229,7 @@ function pcInstallSwizzle(device){
   });
   paceTail=job.catch(()=>{});return job;
  }
- const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
+ const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});pipelineCount++;return p;};
  const canDefer=desc=>lazy&&!serial&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
  // WebGPU objects never cross device or session boundaries. Reuse identical
  // deferred descriptors only with the same explicit layout and shader objects.
@@ -1342,6 +1345,7 @@ function pcInstallSwizzle(device){
   if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
   if(code===info.desc.code)return mod;
   const variant=makeShader({...info.desc,code});
+  variantChars+=code.length;variantCount++;
   if(info.variants.size>=8)info.variants.delete(info.variants.keys().next().value);
   info.variants.set(key,variant);rewrites++;
   return variant;
@@ -1380,6 +1384,7 @@ function pcInstallSwizzle(device){
   return pass;
  }
  wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
+ device.pcSwizzleDiag=()=>({shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits});
  log("installed (native feature not requested)");
 }
 
@@ -1476,6 +1481,9 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
   const unit = 16 * 1024 * 1024, side = 2048;
   const q = device.queue, states = new WeakMap(), fresh = new WeakSet();
   const stats = {direct:0, depth:0, avoided:0, fallback:0};
+  const mem = {pending:0,peak:0,live:0,total:0};
+  device.pcTransferDiag = () => ({...stats,snapPending:mem.pending,snapPeak:mem.peak,snapLive:mem.live,snapTotal:mem.total});
+  function drop(s){if(s.bytes){mem.pending-=s.bytes.byteLength;mem.live--;}s.bytes=null;}
   const alloc = device.createBuffer.bind(device), write = q.writeBuffer.bind(q);
   const makeTexture = device.createTexture.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
@@ -1526,7 +1534,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
     if (!s.native) {
       s.native=alloc(s.desc);
       if(s.bytes) write(s.native,0,s.bytes);
-      s.bytes=null;
+      drop(s);
       stats.fallback++;
     }
     return s.native;
@@ -1562,7 +1570,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
         (d.size!==unit && d.size!==2*unit)) return alloc(d);
     mark('staging',d.size);
     const s={desc:{...d}};
-    const handle={size:d.size,usage:d.usage,label:d.label,destroy(){s.bytes=null;s.native?.destroy();}};
+    const handle={size:d.size,usage:d.usage,label:d.label,destroy(){drop(s);s.native?.destroy();}};
     states.set(handle,s);
     return handle;
   };
@@ -1576,6 +1584,8 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
         s.forTexture=lastUpload;lastUpload=null;
         s.bytes=shrink(data,b.size/(side*side));
       }else s.bytes=new Uint8Array(data);
+      mem.pending+=s.bytes.byteLength;mem.total+=s.bytes.byteLength;mem.live++;
+      if(mem.pending>mem.peak)mem.peak=mem.pending;
       mark('snapshot.end',b.size);
       return;
     }
@@ -1681,7 +1691,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
           stats.hostUploads+=rows*pitch;
           mark('stripe.returned',s.desc.size,1+y/rows);
         }
-        s.bytes=null;s.forTexture=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
+        drop(s);s.forTexture=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
       }
       if(unused && s.bytes && !layout.offset && full(dst,size) &&
          layout.bytesPerRow===s.desc.size/side && (t.usage&2) &&
@@ -1694,7 +1704,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
             {bytesPerRow:pitch,rowsPerImage:rows},[side,rows,1]);
           mark('stripe.returned',s.desc.size,1+y/rows);
         }
-        s.bytes=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
+        drop(s);stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
       }
       return copy({...layout,buffer:real(s)},dst,size);
     };
@@ -1914,6 +1924,8 @@ function pcInstallMipDrop(device, report = null) {
   const dropped = new WeakMap();
   const halved = new WeakMap();
   const staging = new WeakMap();
+  let stagingLive = 0;
+  device.pcMipDropDiag = () => ({...stats, stagingLive});
   const RACE_UNIT = 16 * 1024 * 1024;
   const ONE_SHOT_MIN = 4 * 1024 * 1024;
   const stats = {
@@ -2030,7 +2042,7 @@ function pcInstallMipDrop(device, report = null) {
       const st = { desc: { ...d }, bytes: null, native: null };
       const handle = {
         size: d.size, usage: d.usage, label: d.label,
-        destroy() { st.bytes = null; st.native?.destroy(); }
+        destroy() { if (st.bytes) { stagingLive -= st.bytes.byteLength; st.bytes = null; } st.native?.destroy(); }
       };
       staging.set(handle, st);
       return handle;
@@ -2051,7 +2063,7 @@ function pcInstallMipDrop(device, report = null) {
       const dstOff = off || 0;
       if (byteLen > 0 && dstOff >= 0 && dstOff + byteLen <= buf.size) {
         const view = new Uint8Array(isBuf ? data : data.buffer, byteOff, byteLen);
-        if (!st.bytes) st.bytes = new Uint8Array(buf.size);
+        if (!st.bytes) { st.bytes = new Uint8Array(buf.size); stagingLive += buf.size; }
         st.bytes.set(view, dstOff);
         // Keep the CPU copy for halved-BC subsampling even when native was already materialized.
         if (!st.native && !dstOff && byteLen === buf.size) return;
@@ -2248,7 +2260,7 @@ function pcInstallMipDrop(device, report = null) {
           st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
           hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp, hInfo.step
         );
-        st.bytes = null;
+        if (st.bytes) { stagingLive -= st.bytes.byteLength; st.bytes = null; }
         uploadHalvedStripes(dst, hInfo, out, outRow);
         stats.halvedUploads++;
         if (report) report({ ...stats });

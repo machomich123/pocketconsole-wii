@@ -8,6 +8,9 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
   const unit = 16 * 1024 * 1024, side = 2048;
   const q = device.queue, states = new WeakMap(), fresh = new WeakSet();
   const stats = {direct:0, depth:0, avoided:0, fallback:0};
+  const mem = {pending:0,peak:0,live:0,total:0};
+  device.pcTransferDiag = () => ({...stats,snapPending:mem.pending,snapPeak:mem.peak,snapLive:mem.live,snapTotal:mem.total});
+  function drop(s){if(s.bytes){mem.pending-=s.bytes.byteLength;mem.live--;}s.bytes=null;}
   const alloc = device.createBuffer.bind(device), write = q.writeBuffer.bind(q);
   const makeTexture = device.createTexture.bind(device);
   const makeEncoder = device.createCommandEncoder.bind(device);
@@ -58,7 +61,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
     if (!s.native) {
       s.native=alloc(s.desc);
       if(s.bytes) write(s.native,0,s.bytes);
-      s.bytes=null;
+      drop(s);
       stats.fallback++;
     }
     return s.native;
@@ -94,7 +97,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
         (d.size!==unit && d.size!==2*unit)) return alloc(d);
     mark('staging',d.size);
     const s={desc:{...d}};
-    const handle={size:d.size,usage:d.usage,label:d.label,destroy(){s.bytes=null;s.native?.destroy();}};
+    const handle={size:d.size,usage:d.usage,label:d.label,destroy(){drop(s);s.native?.destroy();}};
     states.set(handle,s);
     return handle;
   };
@@ -108,6 +111,8 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
         s.forTexture=lastUpload;lastUpload=null;
         s.bytes=shrink(data,b.size/(side*side));
       }else s.bytes=new Uint8Array(data);
+      mem.pending+=s.bytes.byteLength;mem.total+=s.bytes.byteLength;mem.live++;
+      if(mem.pending>mem.peak)mem.peak=mem.pending;
       mark('snapshot.end',b.size);
       return;
     }
@@ -213,7 +218,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
           stats.hostUploads+=rows*pitch;
           mark('stripe.returned',s.desc.size,1+y/rows);
         }
-        s.bytes=null;s.forTexture=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
+        drop(s);s.forTexture=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
       }
       if(unused && s.bytes && !layout.offset && full(dst,size) &&
          layout.bytesPerRow===s.desc.size/side && (t.usage&2) &&
@@ -226,7 +231,7 @@ function pcRaceTransfer(device, report, observe = null, reduce = false) {
             {bytesPerRow:pitch,rowsPerImage:rows},[side,rows,1]);
           mark('stripe.returned',s.desc.size,1+y/rows);
         }
-        s.bytes=null;stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
+        drop(s);stats.direct++;stats.avoided+=s.desc.size;report({...stats});return;
       }
       return copy({...layout,buffer:real(s)},dst,size);
     };

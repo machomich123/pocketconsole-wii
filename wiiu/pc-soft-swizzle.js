@@ -65,6 +65,7 @@ function pcInstallSwizzle(device){
  }
  const views=new WeakMap(),groups=new WeakMap(),modules=new WeakMap(),pipelines=new WeakMap();
  let variants=0,rewrites=0,lastReport=0;
+ let codeChars=0,variantChars=0,variantCount=0,pipelineCount=0;
  const log=()=>{};
  function wrap(obj,name,fn){const orig=obj[name];if(typeof orig!=="function")return;Object.defineProperty(obj,name,{configurable:true,writable:true,value:function(...args){return fn.call(this,orig,args)}});}
  function tagTexture(tex){
@@ -113,6 +114,7 @@ function pcInstallSwizzle(device){
  function makeShader(desc){
   const mod=lean?{}:shaderCreate(desc);
   modules.set(mod,{desc,keys:bindingKeys(desc.code),variants:new Map(),hash:hash(desc.code)});
+  codeChars+=desc.code.length||0;
   logicalCreated++;return mod;
  }
  function nativeModule(mod){
@@ -201,7 +203,7 @@ function pcInstallSwizzle(device){
   });
   paceTail=job.catch(()=>{});return job;
  }
- const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});return p;};
+ const remember=(p,desc,defer=false)=>{if(desc.layout==="auto")return p;pipelines.set(p,{desc,keys:keysFor(desc),variants:new Map(),defer});pipelineCount++;return p;};
  const canDefer=desc=>lazy&&!serial&&desc.layout&&desc.layout!=="auto"&&keysFor(desc).size>0;
  // WebGPU objects never cross device or session boundaries. Reuse identical
  // deferred descriptors only with the same explicit layout and shader objects.
@@ -317,6 +319,7 @@ function pcInstallSwizzle(device){
   if(!reuse && input && code!==info.desc.code && pcShaderStore)store.save(input,3,new TextEncoder().encode(code));
   if(code===info.desc.code)return mod;
   const variant=makeShader({...info.desc,code});
+  variantChars+=code.length;variantCount++;
   if(info.variants.size>=8)info.variants.delete(info.variants.keys().next().value);
   info.variants.set(key,variant);rewrites++;
   return variant;
@@ -355,5 +358,6 @@ function pcInstallSwizzle(device){
   return pass;
  }
  wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
+ device.pcSwizzleDiag=()=>({shaders:logicalCreated,native:nativeCache.size,nativeCreated,nativeEvictions,variants:rewrites,variantCount,variantChars,codeChars,pipelines:pipelineCount,nativeHits});
  log("installed (native feature not requested)");
 }

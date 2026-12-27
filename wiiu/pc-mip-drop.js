@@ -14,6 +14,8 @@ function pcInstallMipDrop(device, report = null) {
   const dropped = new WeakMap();
   const halved = new WeakMap();
   const staging = new WeakMap();
+  let stagingLive = 0;
+  device.pcMipDropDiag = () => ({...stats, stagingLive});
   const RACE_UNIT = 16 * 1024 * 1024;
   const ONE_SHOT_MIN = 4 * 1024 * 1024;
   const stats = {
@@ -130,7 +132,7 @@ function pcInstallMipDrop(device, report = null) {
       const st = { desc: { ...d }, bytes: null, native: null };
       const handle = {
         size: d.size, usage: d.usage, label: d.label,
-        destroy() { st.bytes = null; st.native?.destroy(); }
+        destroy() { if (st.bytes) { stagingLive -= st.bytes.byteLength; st.bytes = null; } st.native?.destroy(); }
       };
       staging.set(handle, st);
       return handle;
@@ -151,7 +153,7 @@ function pcInstallMipDrop(device, report = null) {
       const dstOff = off || 0;
       if (byteLen > 0 && dstOff >= 0 && dstOff + byteLen <= buf.size) {
         const view = new Uint8Array(isBuf ? data : data.buffer, byteOff, byteLen);
-        if (!st.bytes) st.bytes = new Uint8Array(buf.size);
+        if (!st.bytes) { st.bytes = new Uint8Array(buf.size); stagingLive += buf.size; }
         st.bytes.set(view, dstOff);
         // Keep the CPU copy for halved-BC subsampling even when native was already materialized.
         if (!st.native && !dstOff && byteLen === buf.size) return;
@@ -348,7 +350,7 @@ function pcInstallMipDrop(device, report = null) {
           st.bytes, src.offset || 0, src.bytesPerRow || (hInfo.bw * hInfo.bpp),
           hInfo.bw, hInfo.bh, hInfo.nbw, hInfo.nbh, hInfo.bpp, hInfo.step
         );
-        st.bytes = null;
+        if (st.bytes) { stagingLive -= st.bytes.byteLength; st.bytes = null; }
         uploadHalvedStripes(dst, hInfo, out, outRow);
         stats.halvedUploads++;
         if (report) report({ ...stats });
