@@ -419,36 +419,44 @@ function pcInstallSwizzle(device){
   return variant;
  }
  function tagPass(pass){
+  // Hot path: every draw of the game goes through here. Keep it allocation free.
+  const rawSetPipeline=pass.setPipeline,rawSetBindGroup=pass.setBindGroup;
+  const rawDraw=pass.draw,rawDrawIndexed=pass.drawIndexed,rawDrawIndirect=pass.drawIndirect,rawDrawIndexedIndirect=pass.drawIndexedIndirect;
   let current=null,active=null,dirty=true;
-  const bound=new Map(),setPipeline=pass.setPipeline.bind(pass);
-  wrap(pass,"setPipeline",function(orig,[p]){current=p;dirty=true;if(pipelines.get(p)?.defer)return;active=p;return orig.call(this,p);});
-  wrap(pass,"setBindGroup",function(orig,args){bound.set(args[0],args[1]);dirty=true;return orig.apply(this,args);});
+  const bgMap=new Array(8),bgKey=new Array(8);
+  pass.setPipeline=function(p){current=p;dirty=true;const m=pipelines.get(p);if(m&&m.defer)return;active=p;return rawSetPipeline.call(pass,p);};
+  pass.setBindGroup=function(g,bg){if(g<8){bgMap[g]=bg;bgKey[g]=groups.get(bg);}dirty=true;if(arguments.length<=2)return rawSetBindGroup.call(pass,g,bg);return rawSetBindGroup.apply(pass,arguments);};
   function before(){
    if(!dirty||!current)return;dirty=false;
    const meta=pipelines.get(current);if(!meta)return;
-   const mapping=new Map();
-   for(const [g,bg] of bound)for(const [b,sw] of groups.get(bg)||[]){const k=g+":"+b;if(meta.keys.has(k))mapping.set(k,sw);}
-   let desired=current;
-   if(mapping.size||meta.defer){
-    const key=[...mapping].sort((a,b)=>a[0].localeCompare(b[0])).map(x=>x.join("=")).join(",");
-    if(meta.variants.has(key))desired=meta.variants.get(key);
-    else{
-     const d=meta.desc,vs=shaderVariant(d.vertex.module,mapping,key),fs=d.fragment?shaderVariant(d.fragment.module,mapping,key):null;
-     const changed=vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module);
-     if(changed||meta.defer){
-      const actual={...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined};
-      desired=lazy?compile(actual):buildNative(actual,pipelineCreate);
-      if(changed){variants++;
-       if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
-      }
+   if(!meta.defer&&meta.keys.size===0){if(active!==current){rawSetPipeline.call(pass,current);active=current;}return;}
+   let n=0;const keys=[],sws=[];
+   for(let g=0;g<8;g++){const list=bgKey[g];if(!list)continue;for(let k=0;k<list.length;k++){const key=g+":"+list[k][0];if(meta.keys.has(key)){keys[n]=key;sws[n]=list[k][1];n++;}}}
+   if(!n&&!meta.defer){if(active!==current){rawSetPipeline.call(pass,current);active=current;}return;}
+   // insertion sort by key string
+   for(let a=1;a<n;a++){const k=keys[a],v=sws[a];let b=a-1;while(b>=0&&keys[b]>k){keys[b+1]=keys[b];sws[b+1]=sws[b];b--;}keys[b+1]=k;sws[b+1]=v;}
+   let key="";for(let a=0;a<n;a++)key+=(a?",":"")+keys[a]+"="+sws[a];
+   let desired=meta.variants.get(key);
+   if(desired===undefined){
+    const mapping=new Map();for(let a=0;a<n;a++)mapping.set(keys[a],sws[a]);
+    const d=meta.desc,vs=shaderVariant(d.vertex.module,mapping,key),fs=d.fragment?shaderVariant(d.fragment.module,mapping,key):null;
+    const changed=vs!==d.vertex.module||(d.fragment&&fs!==d.fragment.module);
+    if(changed||meta.defer){
+     const actual={...d,vertex:{...d.vertex,module:vs},fragment:d.fragment?{...d.fragment,module:fs}:undefined};
+     desired=lazy?compile(actual):buildNative(actual,pipelineCreate);
+     if(changed){variants++;
+      if(variants<=3||variants-lastReport>=50){lastReport=variants;log("variants="+variants+" shaders="+rewrites);}
      }
-     if(meta.variants.size>=8)meta.variants.delete(meta.variants.keys().next().value);
-     meta.variants.set(key,desired);
-    }
+    }else desired=current;
+    if(meta.variants.size>=8)meta.variants.delete(meta.variants.keys().next().value);
+    meta.variants.set(key,desired);
    }
-   if(desired!==active){setPipeline(desired);active=desired;}
+   if(desired!==active){rawSetPipeline.call(pass,desired);active=desired;}
   }
-  for(const n of ["draw","drawIndexed","drawIndirect","drawIndexedIndirect"])wrap(pass,n,function(orig,args){before();return orig.apply(this,args);});
+  if(rawDraw)pass.draw=function(a,b,c,d){before();return rawDraw.call(pass,a,b,c,d);};
+  if(rawDrawIndexed)pass.drawIndexed=function(a,b,c,d,e){before();return rawDrawIndexed.call(pass,a,b,c,d,e);};
+  if(rawDrawIndirect)pass.drawIndirect=function(a,b){before();return rawDrawIndirect.call(pass,a,b);};
+  if(rawDrawIndexedIndirect)pass.drawIndexedIndirect=function(a,b){before();return rawDrawIndexedIndirect.call(pass,a,b);};
   return pass;
  }
  wrap(device,"createCommandEncoder",function(orig,args){const enc=orig.apply(this,args);wrap(enc,"beginRenderPass",function(f,a){return tagPass(f.apply(this,a));});return enc;});
